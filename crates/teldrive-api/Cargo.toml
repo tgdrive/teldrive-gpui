@@ -1,0 +1,26 @@
+[package]
+name = "teldrive-api"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "OpenAPI 3.0 generated Rust client for the Teldrive API (via Progenitor)"
+
+[dependencies]
+bytes.workspace = true
+chrono.workspace = true
+futures-core.workspace = true
+progenitor-client = "0.11"
+regress = "0.10"
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[build-dependencies]
+openapiv3 = "2"
+prettyplease = "0.2"
+progenitor = "0.11"
+serde_yaml = "0.9"
+syn = "2"

@@ -1,0 +1,29 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/teldrive-api",
+    "crates/teldrive-gpui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+gpui = "=0.3.0"
+gpui-base = { version = "1.2.0", default-features = false, features = ["gpui-pre"] }
+gpui-kit = { version = "1.2.0", default-features = false, features = ["gpui-pre", "x11"] }
+heroui-tokens = { git = "https://github.com/divyam234/heroui-gpui", branch = "main" }
+heroui-components = { git = "https://github.com/divyam234/heroui-gpui", branch = "main" }
+gpui-tanstack = { git = "https://github.com/divyam234/heroui-gpui", branch = "main" }
+teldrive-api = { path = "crates/teldrive-api" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "cookies", "stream", "rustls-tls"] }
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+thiserror = "2"
+futures-core = "0.3"
+bytes = "1"
