@@ -1,64 +1,95 @@
 # AGENTS.md — `teldrive-gpui`
 
-Engineering guidelines, Web UI parity rules, API invariants, and deployment workflow for `tgdrive/teldrive-gpui`.
+Authoritative engineering rules, Web UI parity workflow, API invariants, and deployment guidelines for `tgdrive/teldrive-gpui`.
 
-## 1. Repository & Architecture
+## 1. Repository Architecture
 
-- **Crates**:
-  - `crates/teldrive-api` — OpenAPI 3.0 generated Rust client (`build.rs` + Progenitor from `openapi/teldrive.openapi.yaml`) with cookie jar persistence and automatic session refresh.
-  - `crates/teldrive-gpui` — Native GPUI desktop client matching Teldrive Web UI (`/home/bhunter/repos/github/teldrive/ui`).
+- `crates/teldrive-api` — OpenAPI 3.0 generated Rust client (`build.rs` + Progenitor from `openapi/teldrive.openapi.yaml`) plus thin hand-written wrappers in `src/lib.rs` (cookie jar persistence, `call_with_refresh`, binary endpoints like `GET /v1/me/photo`).
+- `crates/teldrive-gpui` — Native GPUI desktop port of Teldrive Web UI.
 - **UI Kit Dependency**: Consumes `heroui-tokens`, `heroui-components`, and `gpui-tanstack` from `https://github.com/divyam234/heroui-gpui` (`branch = "main"`).
-- **Always validate with Nix dev shell**:
+
+**Toolchain & Validation**:
+- Always check inside the Nix dev shell before building, deploying, or pushing:
   ```bash
   direnv exec . cargo check --workspace
   ```
-  Zero errors and zero warnings are mandatory before building, deploying, or pushing.
+- **Zero errors and zero warnings** are mandatory.
+- **Cross-repo sync**: When a fix belongs in `heroui-gpui` (reusable component, token, Sonner, `gpui-tanstack`), commit and push `divyam234/heroui-gpui` first, then run:
+  ```bash
+  direnv exec . cargo update -p heroui-components -p heroui-tokens -p gpui-tanstack
+  ```
+  in `teldrive-gpui` so `Cargo.lock` picks up the new revision.
 
-## 2. Web UI Parity Rules (Source of Truth: `teldrive/ui`)
+---
 
-Always audit against the corresponding React/HeroUI component in `/home/bhunter/repos/github/teldrive/ui` before implementing or changing any screen. Never invent desktop-only chrome or approximations when the Web UI defines exact tokens and layout.
+## 2. Porting Workflow — Audit First, Never Guess (Do's)
 
-### Layout & Viewport Height
-- **Full-height File Browser routes (`Files`, `Search`, `Shared`, `SharedWithMe`)**:
-  - `main_outlet` in `main.rs` must use `.flex().flex_col().flex_1().min_w_0().min_h_0().overflow_hidden()` on file-browser routes so the `FileBrowser` card stretches to fill the full remaining viewport height even when there are 0 or 1 items (never let the card collapse/squeeze to row height).
-  - Inside `FileBrowser` cards, pin the toolbar at the top and put the file list/grid inside a `.flex_1().min_h_0().w_full().overflow_y_scroll()` body.
-  - Non-file-browser routes (`Settings`, `Storage`, `Tasks`, `Trash`) keep `.overflow_y_scroll()` on `main_outlet`.
-- **Card borders**:
-  - Rely on `Card::new()`'s `1px` `border-border` (`heroui-components`). Do not stack extra outer/inner borders that make cards look thick or double-framed.
+1. **Inspect the Web UI source of truth first**: Before building or modifying any route, toolbar, empty state, modal, or theme token, read the corresponding file in `/home/bhunter/repos/github/teldrive/ui` (`src/routes/`, `src/features/`, `src/components/`, `src/styles/globals.css`). Match exact hierarchy, button variants, radii, spacing, icons, and copy.
+2. **Fix UI kit gaps upstream**: If a HeroUI v3 component is missing behavior (e.g., Sonner toast stacking, `Avatar` image rendering, `Card` borders, `EmptyState` styling), implement it cleanly in `divyam234/heroui-gpui` instead of hacking ad-hoc raw `div()` workarounds in `teldrive-gpui`.
+3. **Keep `teldrive-api` OpenAPI-driven**:
+   - Regenerate types via `crates/teldrive-api/build.rs` when `openapi/teldrive.openapi.yaml` changes.
+   - `build.rs` intentionally sanitizes `in: cookie` parameters (handled by `reqwest::cookie::Jar`) and collapses multi-media / multi-2xx responses for Progenitor compatibility—preserve this sanitizer.
+   - Keep hand-written API helpers in `src/lib.rs` minimal and always route authenticated requests through `call_with_refresh` so expired access tokens refresh silently.
 
-### Buttons, Icons & Toolbar Parity
-- **Rounded pill / circular toolbar controls**:
-  - File browser toolbar buttons must use `rounded_full()` (matching HeroUI `isIconOnly` / pill buttons in `file-browser.tsx` and `file-manager.tsx`), not square `rounded(px(8..10))`.
-  - **Back / Up**: `32×32`, `rounded_full()`, `ghost` (transparent bg, subtle hover).
-  - **Sort (`Name ↑`), Sort Direction (`↑`/`↓`), Split (`00`), New Folder (`+`)**: `rounded_full()`, `secondary` (`bg(c.default)`, `c.foreground`).
-  - **Upload**: `32×32` circular **icon-only** `primary` (`bg(c.accent)`, `c.accent_foreground`, `ARROW_UP_FROM_LINE` icon — no `"Upload"` text label).
-  - **List / Grid View Toggles** (on `Files`, `Shared`, `SharedWithMe`): `32×32` circular icon-only buttons; active = `secondary` (`bg(c.default)`, `c.foreground`), inactive = `ghost` (transparent, `c.muted`, hover tint). Never highlight active view toggles in yellow `c.accent` or render text `"List"`/`"Grid"` buttons.
-- **Sidebar icons**:
-  - Keep distinct semantic Gravity UI SVG icons (`FOLDER`, `CLOCK`, `BOOKMARK`, `LINK`, `PERSON`, `DATABASE`, `LIST_UL`, `TRASH_BIN`). Do not replace them with generic or mismatched icons.
+---
 
-### Empty State Parity
-- **Inside `FileBrowser` cards (`Files`, `Recent`, `Bookmarks`, `Search`, `Shared`, `SharedWithMe`) & `Tasks` card**:
-  - Never nest a bordered `EmptyState` box inside a bordered `Card`.
-  - Render the borderless, vertically centered inline empty state (`render_file_browser_empty_state`): `44×44` `rounded(px(12.0))` `bg(default_hover_tint)` icon badge (`icons::FOLDER` 20px `c.muted`), `14px` medium title, `12px` muted hint, with route-specific copy matching `file-manager.tsx`.
-- **Standalone pages (`Trash`, etc.)**:
-  - Render `heroui_components::EmptyState` directly as the page body when empty (not wrapped inside `Card::new()`), matching `teldrive/ui/src/features/trash.tsx`.
+## 3. Auth, Queries & State Management Invariants
 
-## 3. Auth, Sessions & API Rules
+- **Real Login on startup**: When unauthenticated, always present the full Login page matching Web UI (configurable server URL, Telegram auth, and cookie import with local cookie persistence + automatic session refresh). Never default to demo mode or API-key-only bypasses.
+- **All data flows through `gpui-tanstack` (`queries.rs`)**:
+  - Never fire raw `reqwest` calls directly from `render()` functions.
+  - Every query uses stable, scoped keys (`&["files", ...]`, `&["files", "trash"]`, `&["me", "photo"]`, etc.) and sensible `stale_secs`.
+  - Every mutation invalidates all affected query key prefixes immediately and reports success/error via the `heroui-components` Sonner toaster.
+- **Respect exact backend query contracts**:
+  - Trash (`ensure_trash`): do **not** pass `Some(FileListScope::Drive)` (rejected with `invalid request`); pass `SortOrder::Desc` + `FileSort::UpdatedAt` and invalidate `&["files", "trash"]`.
+  - Profile photo (`GET /v1/me/photo`): fetch via `TeldriveApi::fetch_profile_photo()` with `call_with_refresh`, cache via `queries::ensure_me_photo` (`stale_secs(300)`), and pass `Option<Arc<gpui::Image>>` to `Avatar::image(...)`.
 
-- **Login on startup**:
-  - Always show the real Login screen when unauthenticated (matching Web UI), supporting server URL configuration, Telegram auth, and cookie import with local cookie persistence and automatic refresh. Never bypass login with demo mode or API-key-only shortcuts.
-- **Wrap authenticated API calls in `call_with_refresh`**:
-  - Ensures expired sessions refresh transparently without breaking active views.
-- **Profile photo (`GET /v1/me/photo`)**:
-  - Fetch via `TeldriveApi::fetch_profile_photo()` with auto-refresh and cache via `queries::ensure_me_photo` (`stale_secs(300)`), passing `Option<Arc<Image>>` to `Avatar::image(...)`.
-- **Trash endpoint (`ensure_trash`)**:
-  - Do **not** pass `Some(FileListScope::Drive)` (causes server `invalid request`). Use `SortOrder::Desc` + `FileSort::UpdatedAt` and invalidate `&["files", "trash"]` on refresh/mutations.
-- **Toasts**:
-  - Use the `heroui-components` Sonner toaster (`Toaster` / `sonner`) for all user feedback notifications.
+---
 
-## 4. Build & Live Deploy (`lemonades`)
+## 4. Layout, Styling & Visual Parity Invariants
 
-After UI or functional changes, verify `cargo check --workspace` (0 errors, 0 warnings), build, strip, deploy to `lemonades`, and relaunch live on Wayland (`--dark`):
+### Theme & Palette (`theme.rs`)
+- Mirror `teldrive/ui/src/styles/globals.css` verbatim: warm terracotta (Light) and warm cinema gold (Dark) OKLCH `HeroPalette` overrides, plus `--sidebar` background (`sidebar_bg`) and alpha tint helpers (`accent_tint_10`, `default_hover_tint`).
+
+### Full-Height vs. Page-Scroll Routes
+- **File-browser routes (`Files`, `Search`, `Shared`, `SharedWithMe`)**:
+  - `main_outlet` in `main.rs` uses `.flex().flex_col().flex_1().min_w_0().min_h_0().overflow_hidden()`.
+  - Each `FileBrowser` `Card` uses `.flex_1().h_full().min_h_0().overflow_hidden()` so it fills the full viewport height even with 0 or 1 items (never collapsing/squeezing to content height).
+  - Toolbar stays pinned at the top; list/grid renders inside a `.flex_1().min_h_0().w_full().overflow_y_scroll()` stateful scroll container (`.id(...)`).
+- **Document/form routes (`Settings`, `Storage`, `Tasks`, `Trash`)**:
+  - `main_outlet` uses `.overflow_y_scroll()`.
+
+### Responsive Layout & Overlays
+- Drive responsive breakpoints from `window.viewport_size().width` (desktop sidebar vs. mobile drawer, optional size/modified table columns, split-pane widths).
+- All floating UI (sort popover, upload popover, account menu, selection toolbar, modals, mobile drawer, Sonner toaster) must use `gpui::deferred(...).with_priority(...)` + `.occlude()` + Escape/backdrop dismissal so nothing clips inside `Card::overflow_hidden()`.
+
+### Buttons, Icons & Empty States
+- **Toolbar buttons (`Files`, `Search`, `Shared`, `SharedWithMe`)**:
+  - All toolbar controls use `rounded_full()` (pill/circular) matching Web UI HeroUI buttons—never square `rounded(px(8..10))`.
+  - Back/Up: `32×32`, `rounded_full()`, `ghost`.
+  - Sort, Sort order, Split, New Folder: `rounded_full()`, `secondary` (`bg(c.default)`, `c.foreground`).
+  - Upload: `32×32` circular **icon-only** `primary` (`bg(c.accent)`, `c.accent_foreground`, `ARROW_UP_FROM_LINE`, no `"Upload"` text).
+  - View toggles (List / Grid): `32×32` circular icon-only buttons—active = `secondary` (`bg(c.default)`, `c.foreground`), inactive = `ghost` (transparent, `c.muted`, hover tint). Never highlight active view toggles with yellow `c.accent` or use text `"List"`/`"Grid"` labels.
+- **Sidebar icons**: Use distinct semantic Gravity UI SVGs from `assets/icons/` (`FOLDER`, `CLOCK`, `BOOKMARK`, `LINK`, `PERSON`, `DATABASE`, `LIST_UL`, `TRASH_BIN`).
+- **Empty states (never double-nest bordered boxes)**:
+  - Inside `FileBrowser` cards and `Tasks` card: render the borderless, vertically centered inline empty state (`44×44` `rounded(px(12.0))` `default_hover_tint` icon badge + `14px` medium title + `12px` muted hint with route-specific Web UI copy).
+  - On standalone pages like `Trash`: render `heroui_components::EmptyState` directly as the page body when empty (not wrapped inside `Card::new()`).
+
+---
+
+## 5. Anti-Patterns (Don'ts)
+
+- **Don't let file-browser cards collapse to row height** by omitting `.flex_1().h_full().min_h_0()` along the `main_outlet` → route → `Card` → scroll-body chain.
+- **Don't nest a bordered `EmptyState` inside a bordered `Card`**.
+- **Don't add extra outer borders around `Card::new()`**—`CardVariant::Default` already provides `1px` `border-border`.
+- **Don't hardcode theme colors** or diverge from `teldrive/ui` component variants without checking the Web UI source first.
+- **Don't leave unverified or warning-producing builds**—fix all compiler warnings before deploying or pushing.
+
+---
+
+## 6. Build & Live Deploy (`lemonades`)
+
+When deploying live to `lemonades` (Linux Wayland + Vulkan, `--dark`), always check, build, strip, copy, and relaunch with the Nix store runtime libraries in `LD_LIBRARY_PATH`:
 
 ```bash
 set -euo pipefail
