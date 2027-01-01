@@ -44,6 +44,8 @@ pub struct VideoPlayerState {
     pub error: Option<String>,
     pub show_remaining: bool,
     pub volume_popover_open: bool,
+    pub vol_btn_hovered: bool,
+    pub vol_popover_hovered: bool,
     pub settings_menu: Option<SettingsSubmenu>,
     pub context_menu_pos: Option<(f32, f32)>,
     pub last_activity: Instant,
@@ -81,6 +83,8 @@ impl VideoPlayerState {
             error: None,
             show_remaining: false,
             volume_popover_open: false,
+            vol_btn_hovered: false,
+            vol_popover_hovered: false,
             settings_menu: None,
             context_menu_pos: None,
             last_activity: Instant::now(),
@@ -128,6 +132,8 @@ impl VideoPlayerState {
         self.error = None;
         self.settings_menu = None;
         self.volume_popover_open = false;
+        self.vol_btn_hovered = false;
+        self.vol_popover_hovered = false;
         self.context_menu_pos = None;
         self.last_activity = Instant::now();
 
@@ -237,6 +243,11 @@ impl VideoPlayerState {
         }
         // Top of track = 1.0, bottom of track = 0.0
         Some((1.0 - (mouse_y - origin_y) / height).clamp(0.0, 1.0))
+    }
+
+    pub fn sync_volume_popover(&mut self) {
+        self.volume_popover_open =
+            self.vol_btn_hovered || self.vol_popover_hovered || self.vol_dragging;
     }
 
     pub fn set_aspect_ratio(&mut self, preset: AspectRatioPreset) {
@@ -437,6 +448,7 @@ pub fn render_video_player(
                         } else if p.video.vol_dragging {
                             if ev.pressed_button != Some(MouseButton::Left) {
                                 p.video.vol_dragging = false;
+                                p.video.sync_volume_popover();
                                 changed = true;
                             } else if let Some(rel) =
                                 p.video.vol_ratio_for_y(f32::from(ev.position.y))
@@ -487,6 +499,7 @@ pub fn render_video_player(
                         }
                         if p.video.vol_dragging {
                             p.video.vol_dragging = false;
+                            p.video.sync_volume_popover();
                             p.video.touch();
                             changed = true;
                         }
@@ -525,6 +538,7 @@ pub fn render_video_player(
                         }
                         if p.video.vol_dragging {
                             p.video.vol_dragging = false;
+                            p.video.sync_volume_popover();
                             changed = true;
                         }
                         if changed {
@@ -916,22 +930,39 @@ pub fn render_video_player(
         let vol_bounds_cell = st.vol_slider_bounds.clone();
         let volume_popover = st.volume_popover_open.then(|| {
             div()
-                .id("vjs-volume-popover")
+                .id("vjs-volume-popover-bridge")
                 .absolute()
-                .bottom(px(42.0))
+                .bottom(px(26.0))
                 .left(px(0.0))
-                .w(px(36.0))
-                .h(px(110.0))
-                .py(px(10.0))
-                .rounded(px(12.0))
-                .bg(glass_bg)
-                .border_1()
-                .border_color(glass_border)
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
+                .pb(px(12.0))
+                .on_hover({
+                    let entity = entity.clone();
+                    move |hovered, _, cx| {
+                        entity.update(cx, |this, cx| {
+                            if let Some(ref mut p) = this.preview {
+                                p.video.vol_popover_hovered = *hovered;
+                                p.video.sync_volume_popover();
+                                cx.notify();
+                            }
+                        });
+                    }
+                })
+                .child(
+                    div()
+                        .id("vjs-volume-popover")
+                        .occlude()
+                        .w(px(36.0))
+                        .h(px(110.0))
+                        .py(px(10.0))
+                        .rounded(px(12.0))
+                        .bg(glass_bg)
+                        .border_1()
+                        .border_color(glass_border)
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, {
                     let entity = entity.clone();
                     move |ev: &MouseDownEvent, _, cx| {
@@ -995,6 +1026,7 @@ pub fn render_video_player(
                                 .rounded_full()
                                 .bg(fg),
                         ),
+                )
                 )
         });
 
@@ -1110,7 +1142,8 @@ pub fn render_video_player(
                                         move |hovered, _, cx| {
                                             entity.update(cx, |this, cx| {
                                                 if let Some(ref mut p) = this.preview {
-                                                    p.video.volume_popover_open = *hovered;
+                                                    p.video.vol_btn_hovered = *hovered;
+                                                    p.video.sync_volume_popover();
                                                     cx.notify();
                                                 }
                                             });
