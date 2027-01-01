@@ -49,17 +49,21 @@ const EGL_TRUE: EglBoolean = 1;
 const EGL_NONE: EglInt = 0x3038;
 const EGL_PLATFORM_WAYLAND_KHR: EglEnum = 0x31D8;
 const EGL_OPENGL_ES_API: EglEnum = 0x30A0;
+const EGL_OPENGL_API: EglEnum = 0x30A2;
 const EGL_SURFACE_TYPE: EglInt = 0x3033;
 const EGL_WINDOW_BIT: EglInt = 0x0004;
 const EGL_RENDERABLE_TYPE: EglInt = 0x3040;
 const EGL_OPENGL_ES3_BIT: EglInt = 0x0040;
 const EGL_OPENGL_ES2_BIT: EglInt = 0x0004;
+const EGL_OPENGL_BIT: EglInt = 0x0008;
 const EGL_RED_SIZE: EglInt = 0x3024;
 const EGL_GREEN_SIZE: EglInt = 0x3023;
 const EGL_BLUE_SIZE: EglInt = 0x3022;
 const EGL_ALPHA_SIZE: EglInt = 0x3021;
 const EGL_CONTEXT_MAJOR_VERSION: EglInt = 0x3098;
 const EGL_CONTEXT_MINOR_VERSION: EglInt = 0x30FB;
+const EGL_CONTEXT_OPENGL_PROFILE_MASK: EglInt = 0x30FD;
+const EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT: EglInt = 0x00000001;
 
 type FnEglGetDisplay = unsafe extern "C" fn(*mut c_void) -> EglDisplay;
 type FnEglGetPlatformDisplay =
@@ -485,43 +489,18 @@ fn run_gl_thread(
     if unsafe { (egl.initialize)(egl_dpy, &mut major, &mut minor) } != EGL_TRUE {
         return fail("eglInitialize failed".to_string());
     }
-    if unsafe { (egl.bind_api)(EGL_OPENGL_ES_API) } != EGL_TRUE {
-        return fail("eglBindAPI(EGL_OPENGL_ES_API) failed".to_string());
-    }
-
+    // Prefer Desktop OpenGL Core (3.3+ -> Mesa returns 4.x Core) for native 16-bit
+    // normalized textures (10-bit video), RGBA16F FBOs, and compute shaders (hdr-compute-peak).
+    // Fall back to OpenGL ES 3.2 -> 3.1 -> 3.0 -> 2.0 when desktop GL is unavailable.
     let mut config: EglConfig = std::ptr::null_mut();
-    let mut num_configs: EglInt = 0;
-    let cfg_attrs_es3: [EglInt; 13] = [
-        EGL_SURFACE_TYPE,
-        EGL_WINDOW_BIT,
-        EGL_RENDERABLE_TYPE,
-        EGL_OPENGL_ES3_BIT,
-        EGL_RED_SIZE,
-        8,
-        EGL_GREEN_SIZE,
-        8,
-        EGL_BLUE_SIZE,
-        8,
-        EGL_ALPHA_SIZE,
-        0,
-        EGL_NONE,
-    ];
-    let ok = unsafe {
-        (egl.choose_config)(
-            egl_dpy,
-            cfg_attrs_es3.as_ptr(),
-            &mut config,
-            1,
-            &mut num_configs,
-        )
-    } == EGL_TRUE
-        && num_configs > 0;
-    if !ok {
-        let cfg_attrs_es2: [EglInt; 13] = [
+    let mut egl_ctx: EglContext = std::ptr::null_mut();
+
+    if unsafe { (egl.bind_api)(EGL_OPENGL_API) } == EGL_TRUE {
+        let cfg_attrs_gl: [EglInt; 13] = [
             EGL_SURFACE_TYPE,
             EGL_WINDOW_BIT,
             EGL_RENDERABLE_TYPE,
-            EGL_OPENGL_ES2_BIT,
+            EGL_OPENGL_BIT,
             EGL_RED_SIZE,
             8,
             EGL_GREEN_SIZE,
@@ -532,49 +511,122 @@ fn run_gl_thread(
             0,
             EGL_NONE,
         ];
-        if unsafe {
+        let mut gl_cfg: EglConfig = std::ptr::null_mut();
+        let mut num_configs: EglInt = 0;
+        let has_cfg = unsafe {
             (egl.choose_config)(
                 egl_dpy,
-                cfg_attrs_es2.as_ptr(),
+                cfg_attrs_gl.as_ptr(),
+                &mut gl_cfg,
+                1,
+                &mut num_configs,
+            )
+        } == EGL_TRUE
+            && num_configs > 0;
+        if has_cfg {
+            let ctx_attrs_gl_core: [EglInt; 7] = [
+                EGL_CONTEXT_MAJOR_VERSION,
+                3,
+                EGL_CONTEXT_MINOR_VERSION,
+                3,
+                EGL_CONTEXT_OPENGL_PROFILE_MASK,
+                EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT,
+                EGL_NONE,
+            ];
+            let ctx = unsafe {
+                (egl.create_context)(
+                    egl_dpy,
+                    gl_cfg,
+                    std::ptr::null_mut(),
+                    ctx_attrs_gl_core.as_ptr(),
+                )
+            };
+            if !ctx.is_null() {
+                config = gl_cfg;
+                egl_ctx = ctx;
+            }
+        }
+    }
+
+    if egl_ctx.is_null() {
+        if unsafe { (egl.bind_api)(EGL_OPENGL_ES_API) } != EGL_TRUE {
+            return fail("eglBindAPI(EGL_OPENGL_ES_API) failed".to_string());
+        }
+        let mut num_configs: EglInt = 0;
+        let cfg_attrs_es3: [EglInt; 13] = [
+            EGL_SURFACE_TYPE,
+            EGL_WINDOW_BIT,
+            EGL_RENDERABLE_TYPE,
+            EGL_OPENGL_ES3_BIT,
+            EGL_RED_SIZE,
+            8,
+            EGL_GREEN_SIZE,
+            8,
+            EGL_BLUE_SIZE,
+            8,
+            EGL_ALPHA_SIZE,
+            0,
+            EGL_NONE,
+        ];
+        let ok = unsafe {
+            (egl.choose_config)(
+                egl_dpy,
+                cfg_attrs_es3.as_ptr(),
                 &mut config,
                 1,
                 &mut num_configs,
             )
-        } != EGL_TRUE
-            || num_configs == 0
-        {
-            return fail("eglChooseConfig failed for GLES3/GLES2".to_string());
+        } == EGL_TRUE
+            && num_configs > 0;
+        if !ok {
+            let cfg_attrs_es2: [EglInt; 13] = [
+                EGL_SURFACE_TYPE,
+                EGL_WINDOW_BIT,
+                EGL_RENDERABLE_TYPE,
+                EGL_OPENGL_ES2_BIT,
+                EGL_RED_SIZE,
+                8,
+                EGL_GREEN_SIZE,
+                8,
+                EGL_BLUE_SIZE,
+                8,
+                EGL_ALPHA_SIZE,
+                0,
+                EGL_NONE,
+            ];
+            if unsafe {
+                (egl.choose_config)(
+                    egl_dpy,
+                    cfg_attrs_es2.as_ptr(),
+                    &mut config,
+                    1,
+                    &mut num_configs,
+                )
+            } != EGL_TRUE
+                || num_configs == 0
+            {
+                return fail("eglChooseConfig failed for Desktop GL and GLES3/GLES2".to_string());
+            }
         }
-    }
 
-    let ctx_attrs_es3: [EglInt; 5] = [
-        EGL_CONTEXT_MAJOR_VERSION,
-        3,
-        EGL_CONTEXT_MINOR_VERSION,
-        0,
-        EGL_NONE,
-    ];
-    let mut egl_ctx = unsafe {
-        (egl.create_context)(
-            egl_dpy,
-            config,
-            std::ptr::null_mut(),
-            ctx_attrs_es3.as_ptr(),
-        )
-    };
-    if egl_ctx.is_null() {
-        let ctx_attrs_es2: [EglInt; 3] = [EGL_CONTEXT_MAJOR_VERSION, 2, EGL_NONE];
-        egl_ctx = unsafe {
-            (egl.create_context)(
-                egl_dpy,
-                config,
-                std::ptr::null_mut(),
-                ctx_attrs_es2.as_ptr(),
-            )
-        };
-    }
-    if egl_ctx.is_null() {
-        return fail("eglCreateContext(GLES) failed".to_string());
+        for &(maj, min) in &[(3, 2), (3, 1), (3, 0), (2, 0)] {
+            let ctx_attrs: [EglInt; 5] = [
+                EGL_CONTEXT_MAJOR_VERSION,
+                maj,
+                EGL_CONTEXT_MINOR_VERSION,
+                min,
+                EGL_NONE,
+            ];
+            egl_ctx = unsafe {
+                (egl.create_context)(egl_dpy, config, std::ptr::null_mut(), ctx_attrs.as_ptr())
+            };
+            if !egl_ctx.is_null() {
+                break;
+            }
+        }
+        if egl_ctx.is_null() {
+            return fail("eglCreateContext(GLES) failed".to_string());
+        }
     }
 
     let wl_egl_win = unsafe {

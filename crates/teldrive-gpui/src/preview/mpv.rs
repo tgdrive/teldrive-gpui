@@ -405,8 +405,15 @@ impl MpvEngine {
             set_opt("hwdec", "auto,v4l2m2m-copy");
             set_opt("vd-lavc-threads", "0");
             if want_gl {
-                // Full mpv GPU shader quality: accurate color, HDR tone-mapping, crisp native-res subs.
-                set_opt("tone-mapping", "auto");
+                // Full mpv GPU shader quality: 16-bit float pipeline, accurate sRGB output
+                // matching desktop displays/browsers, BT.2390 HDR tone-mapping with dynamic peak,
+                // proper 10-bit -> 8-bit dithering, and crisp native-res subtitles.
+                set_opt("fbo-format", "rgba16f");
+                set_opt("dither-depth", "auto");
+                set_opt("target-prim", "bt.709");
+                set_opt("target-trc", "srgb");
+                set_opt("tone-mapping", "bt.2390");
+                set_opt("hdr-compute-peak", "yes");
                 set_opt("blend-subtitles", "no");
                 set_opt("sub-scale-with-window", "yes");
                 set_opt("sub-scale-by-window", "yes");
@@ -898,6 +905,33 @@ impl MpvEngine {
                     st.video_dims = (video_width, video_height);
                     st.dirty = true;
                     self.wake.cv.notify_one();
+                    let hwdec = self
+                        .get_property_string("hwdec-current")
+                        .unwrap_or_else(|| "none".to_string());
+                    let pixfmt = self
+                        .get_property_string("video-params/pixelformat")
+                        .unwrap_or_else(|| "?".to_string());
+                    let matrix = self
+                        .get_property_string("video-params/colormatrix")
+                        .unwrap_or_else(|| "?".to_string());
+                    let prim = self
+                        .get_property_string("video-params/primaries")
+                        .unwrap_or_else(|| "?".to_string());
+                    let gamma = self
+                        .get_property_string("video-params/gamma")
+                        .unwrap_or_else(|| "?".to_string());
+                    let levels = self
+                        .get_property_string("video-params/colorlevels")
+                        .unwrap_or_else(|| "?".to_string());
+                    let out_gamma = self
+                        .get_property_string("video-out-params/gamma")
+                        .unwrap_or_else(|| "?".to_string());
+                    let out_levels = self
+                        .get_property_string("video-out-params/colorlevels")
+                        .unwrap_or_else(|| "?".to_string());
+                    eprintln!(
+                        "[mpv] {video_width}x{video_height} hwdec={hwdec} pixfmt={pixfmt} in=({matrix}/{prim}/{gamma}/{levels}) out=(gamma={out_gamma}/levels={out_levels})"
+                    );
                 }
             }
         }
