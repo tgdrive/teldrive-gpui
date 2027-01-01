@@ -1097,11 +1097,12 @@ pub fn render_preview_overlay(
     };
 
     let video_gpu = preview.video.uses_gpu_subsurface();
-    let hide_header_in_fs =
-        is_fullscreen && item.kind == ViewerKind::Video && !preview.video.controls_visible();
+    let overlay_header_in_fs = is_fullscreen && item.kind == ViewerKind::Video;
+    let show_overlay_header = overlay_header_in_fs && preview.video.controls_visible();
 
-    let modal_shell = div()
+    let mut modal_shell = div()
         .id("preview-dialog-shell")
+        .relative()
         .track_focus(&app.preview_focus_handle)
         .size_full()
         .when(!is_fullscreen && !video_gpu, |d| {
@@ -1122,9 +1123,23 @@ pub fn render_preview_overlay(
             if handle_preview_key_down(this, event, window, cx) {
                 cx.stop_propagation();
             }
-        }))
-        .when(!hide_header_in_fs, |d| d.child(header))
-        .child(body);
+        }));
+
+    if overlay_header_in_fs {
+        modal_shell = modal_shell.child(body);
+        if show_overlay_header {
+            modal_shell = modal_shell.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .child(header),
+            );
+        }
+    } else {
+        modal_shell = modal_shell.child(header).child(body);
+    }
 
     Some(
         gpui::deferred(
