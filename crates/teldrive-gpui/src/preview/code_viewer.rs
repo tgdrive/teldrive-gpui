@@ -464,7 +464,46 @@ pub fn render_code_viewer(
                         .child(
                             Scrollbar::new(&st.scroll_handle)
                                 .axis(ScrollbarAxis::Both)
-                                .mode(ScrollbarMode::Always),
+                                .mode(ScrollbarMode::Always)
+                                .styles(|s| {
+                                    s.track(|t| {
+                                        t.bg(gpui::hsla(
+                                            c.foreground.h,
+                                            c.foreground.s,
+                                            c.foreground.l,
+                                            0.07,
+                                        ))
+                                        .width(px(12.0))
+                                    })
+                                    .thumb(|t| {
+                                        t.bg(gpui::hsla(
+                                            c.foreground.h,
+                                            c.foreground.s,
+                                            c.foreground.l,
+                                            0.35,
+                                        ))
+                                        .width(px(8.0))
+                                        .inset(px(2.0))
+                                        .radius(px(4.0))
+                                        .min_length(px(36.0))
+                                    })
+                                    .thumb_hover(|t| {
+                                        t.bg(gpui::hsla(
+                                            c.foreground.h,
+                                            c.foreground.s,
+                                            c.foreground.l,
+                                            0.55,
+                                        ))
+                                    })
+                                    .thumb_active(|t| {
+                                        t.bg(gpui::hsla(
+                                            c.foreground.h,
+                                            c.foreground.s,
+                                            c.foreground.l,
+                                            0.75,
+                                        ))
+                                    })
+                                }),
                         ),
                 ),
         )

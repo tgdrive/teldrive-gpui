@@ -1392,30 +1392,45 @@ fn render_file_browser_card(
                         let fname = file_name.clone();
                         let next = search.clone();
                         let preview_items = preview_items.clone();
-                        move |_, _, cx| {
+                        move |event, _, cx| {
+                            let is_double = event.click_count() >= 2;
+                            let multi = event.modifiers().control || event.modifiers().platform;
                             entity.update(cx, |this, cx| {
-                                if let Some(ref path) = folder_target {
-                                    if is_primary {
-                                        let mut target = next.clone();
-                                        target.path = path.clone();
-                                        target.parent_id = Some(file_id);
-                                        this.navigate(TeldriveRoute::Files(target), false, cx);
-                                    } else {
-                                        this.split_secondary_path = path.clone();
-                                        let mut route_next =
-                                            match this.router.read(cx).current().clone() {
-                                                TeldriveRoute::Files(f) => f,
-                                                _ => next.clone(),
-                                            };
-                                        route_next.secondary_parent_id = Some(file_id);
-                                        this.navigate(TeldriveRoute::Files(route_next), true, cx);
+                                if is_double {
+                                    if let Some(ref path) = folder_target {
+                                        if is_primary {
+                                            let mut target = next.clone();
+                                            target.path = path.clone();
+                                            target.parent_id = Some(file_id);
+                                            this.navigate(TeldriveRoute::Files(target), false, cx);
+                                        } else {
+                                            this.split_secondary_path = path.clone();
+                                            let mut route_next =
+                                                match this.router.read(cx).current().clone() {
+                                                    TeldriveRoute::Files(f) => f,
+                                                    _ => next.clone(),
+                                                };
+                                            route_next.secondary_parent_id = Some(file_id);
+                                            this.navigate(
+                                                TeldriveRoute::Files(route_next),
+                                                true,
+                                                cx,
+                                            );
+                                        }
+                                    } else if let Some(p_idx) =
+                                        preview_items.iter().position(|p| p.id == file_id)
+                                    {
+                                        this.open_preview(preview_items.clone(), p_idx, cx);
                                     }
-                                } else if let Some(p_idx) =
-                                    preview_items.iter().position(|p| p.id == file_id)
-                                {
-                                    this.open_preview(preview_items.clone(), p_idx, cx);
-                                } else {
+                                } else if multi {
                                     this.toggle_select_entry(
+                                        id_s.clone(),
+                                        fname.clone(),
+                                        file_kind,
+                                        cx,
+                                    );
+                                } else {
+                                    this.select_single_entry(
                                         id_s.clone(),
                                         fname.clone(),
                                         file_kind,
@@ -1602,38 +1617,50 @@ fn render_file_browser_card(
                             let fname = file_name.clone();
                             let next = search.clone();
                             let preview_items = preview_items.clone();
-                            move |_, _, cx| {
+                            move |event, _, cx| {
+                                let is_double = event.click_count() >= 2;
+                                let multi =
+                                    event.modifiers().control || event.modifiers().platform;
                                 entity.update(cx, |this, cx| {
-                                    if let Some(ref path) = folder_target {
-                                        if is_primary {
-                                            let mut target = next.clone();
-                                            target.path = path.clone();
-                                            target.parent_id = Some(file_id);
-                                            this.navigate(
-                                                TeldriveRoute::Files(target),
-                                                false,
-                                                cx,
-                                            );
-                                        } else {
-                                            this.split_secondary_path = path.clone();
-                                            let mut route_next =
-                                                match this.router.read(cx).current().clone() {
-                                                    TeldriveRoute::Files(f) => f,
-                                                    _ => next.clone(),
-                                                };
-                                            route_next.secondary_parent_id = Some(file_id);
-                                            this.navigate(
-                                                TeldriveRoute::Files(route_next),
-                                                true,
-                                                cx,
-                                            );
+                                    if is_double {
+                                        if let Some(ref path) = folder_target {
+                                            if is_primary {
+                                                let mut target = next.clone();
+                                                target.path = path.clone();
+                                                target.parent_id = Some(file_id);
+                                                this.navigate(
+                                                    TeldriveRoute::Files(target),
+                                                    false,
+                                                    cx,
+                                                );
+                                            } else {
+                                                this.split_secondary_path = path.clone();
+                                                let mut route_next =
+                                                    match this.router.read(cx).current().clone() {
+                                                        TeldriveRoute::Files(f) => f,
+                                                        _ => next.clone(),
+                                                    };
+                                                route_next.secondary_parent_id = Some(file_id);
+                                                this.navigate(
+                                                    TeldriveRoute::Files(route_next),
+                                                    true,
+                                                    cx,
+                                                );
+                                            }
+                                        } else if let Some(p_idx) =
+                                            preview_items.iter().position(|p| p.id == file_id)
+                                        {
+                                            this.open_preview(preview_items.clone(), p_idx, cx);
                                         }
-                                    } else if let Some(p_idx) =
-                                        preview_items.iter().position(|p| p.id == file_id)
-                                    {
-                                        this.open_preview(preview_items.clone(), p_idx, cx);
-                                    } else {
+                                    } else if multi {
                                         this.toggle_select_entry(
+                                            id_s.clone(),
+                                            fname.clone(),
+                                            file_kind,
+                                            cx,
+                                        );
+                                    } else {
+                                        this.select_single_entry(
                                             id_s.clone(),
                                             fname.clone(),
                                             file_kind,
@@ -2150,9 +2177,12 @@ fn render_search(
                             let id_s = id_str.clone();
                             let fname = file_name.clone();
                             let pdir = parent_dir.clone();
-                            move |_, _, cx| {
+                            move |event, _, cx| {
+                                let is_double = event.click_count() >= 2;
+                                let multi =
+                                    event.modifiers().control || event.modifiers().platform;
                                 entity.update(cx, |this, cx| {
-                                    if is_folder {
+                                    if is_double && is_folder {
                                         let base = pdir.trim_end_matches('/');
                                         let path = format!("{base}/{fname}");
                                         this.navigate(
@@ -2164,13 +2194,22 @@ fn render_search(
                                             false,
                                             cx,
                                         );
-                                    } else {
-                                        this.toggle_select_entry(
-                                            id_s.clone(),
-                                            fname.clone(),
-                                            file_kind,
-                                            cx,
-                                        );
+                                    } else if !is_double {
+                                        if multi {
+                                            this.toggle_select_entry(
+                                                id_s.clone(),
+                                                fname.clone(),
+                                                file_kind,
+                                                cx,
+                                            );
+                                        } else {
+                                            this.select_single_entry(
+                                                id_s.clone(),
+                                                fname.clone(),
+                                                file_kind,
+                                                cx,
+                                            );
+                                        }
                                     }
                                 });
                             }
@@ -2521,12 +2560,33 @@ fn render_shared_browser(
                         let base = params.path.trim_end_matches('/');
                         next.path = format!("{base}/{fname}");
                         next.parent_id = Some(file_id);
-                        move |_, _, cx| {
-                            if is_folder {
-                                entity.update(cx, |this, cx| {
+                        let id_s = file_id.to_string();
+                        let fkind = file.kind;
+                        let fname_sel = fname.clone();
+                        move |event, _, cx| {
+                            let is_double = event.click_count() >= 2;
+                            let multi = event.modifiers().control || event.modifiers().platform;
+                            entity.update(cx, |this, cx| {
+                                if is_double && is_folder {
                                     this.navigate(make_route(next.clone()), false, cx);
-                                });
-                            }
+                                } else if !is_double {
+                                    if multi {
+                                        this.toggle_select_entry(
+                                            id_s.clone(),
+                                            fname_sel.clone(),
+                                            fkind,
+                                            cx,
+                                        );
+                                    } else {
+                                        this.select_single_entry(
+                                            id_s.clone(),
+                                            fname_sel.clone(),
+                                            fkind,
+                                            cx,
+                                        );
+                                    }
+                                }
+                            });
                         }
                     })
                     .child(
@@ -2619,12 +2679,33 @@ fn render_shared_browser(
                     let base = params.path.trim_end_matches('/');
                     next.path = format!("{base}/{fname}");
                     next.parent_id = Some(file_id);
-                    move |_, _, cx| {
-                        if is_folder {
-                            entity.update(cx, |this, cx| {
+                    let id_s = file_id.to_string();
+                    let fkind = file.kind;
+                    let fname_sel = fname.clone();
+                    move |event, _, cx| {
+                        let is_double = event.click_count() >= 2;
+                        let multi = event.modifiers().control || event.modifiers().platform;
+                        entity.update(cx, |this, cx| {
+                            if is_double && is_folder {
                                 this.navigate(make_route(next.clone()), false, cx);
-                            });
-                        }
+                            } else if !is_double {
+                                if multi {
+                                    this.toggle_select_entry(
+                                        id_s.clone(),
+                                        fname_sel.clone(),
+                                        fkind,
+                                        cx,
+                                    );
+                                } else {
+                                    this.select_single_entry(
+                                        id_s.clone(),
+                                        fname_sel.clone(),
+                                        fkind,
+                                        cx,
+                                    );
+                                }
+                            }
+                        });
                     }
                 })
                 .child(

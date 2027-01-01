@@ -1142,6 +1142,20 @@ impl TeldriveApp {
         cx.notify();
     }
 
+    pub fn select_single_entry(
+        &mut self,
+        id: String,
+        name: String,
+        kind: FileKind,
+        cx: &mut Context<Self>,
+    ) {
+        self.selected_ids.clear();
+        self.selected_files_meta.clear();
+        self.selected_ids.insert(id.clone());
+        self.selected_files_meta.insert(id, (name, kind));
+        cx.notify();
+    }
+
     pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
         self.selected_ids.clear();
         self.selected_files_meta.clear();

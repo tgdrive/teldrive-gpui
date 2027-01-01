@@ -42,3 +42,62 @@ hayro-postscript = { git = "https://github.com/storytold/craft-libs", rev = "6dc
 lopdf = { git = "https://github.com/storytold/pdfcraft", branch = "main" }
 vello_common = { git = "https://github.com/storytold/pdfcraft", branch = "main" }
 vello_cpu = { git = "https://github.com/storytold/pdfcraft", branch = "main" }
+
+# Compile PDF/image rasterization crates with full optimization even in dev builds
+# so page rendering is fast and never lags the UI.
+[profile.dev.package.pdfcraft-render]
+opt-level = 3
+
+[profile.dev.package.vello_cpu]
+opt-level = 3
+
+[profile.dev.package.vello_common]
+opt-level = 3
+
+[profile.dev.package.hayro]
+opt-level = 3
+
+[profile.dev.package.hayro-interpret]
+opt-level = 3
+
+[profile.dev.package.hayro-syntax]
+opt-level = 3
+
+[profile.dev.package.hayro-jbig2]
+opt-level = 3
+
+[profile.dev.package.hayro-cmap]
+opt-level = 3
+
+[profile.dev.package.hayro-postscript]
+opt-level = 3
+
+[profile.dev.package.lopdf]
+opt-level = 3
+
+[profile.dev.package.image]
+opt-level = 3
+
+[profile.dev.package.flate2]
+opt-level = 3
+
+[profile.dev.package.png]
+opt-level = 3
+
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+
+[profile.dev.package.kurbo]
+opt-level = 3
+
+[profile.dev.package.peniko]
+opt-level = 3
+
+[profile.dev.package.skrifa]
+opt-level = 3
+
+[profile.dev.package.ttf-parser]
+opt-level = 3
+
+[profile.dev.package.tiny-skia]
+opt-level = 3
