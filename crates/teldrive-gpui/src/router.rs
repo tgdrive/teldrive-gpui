@@ -308,3 +308,19 @@ impl TeldriveRoute {
         }
     }
 }
+
+impl std::hash::Hash for TeldriveRoute {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::mem::discriminant(self).hash(state);
+        self.to_url_string().hash(state);
+        match self {
+            Self::Files(s) => {
+                s.scope_key().hash(state);
+                s.secondary_parent_id.hash(state);
+            }
+            Self::Search(s) => s.scope_key().hash(state),
+            Self::Shared(s) | Self::SharedWithMe(s) => s.parent_id.hash(state),
+            _ => {}
+        }
+    }
+}

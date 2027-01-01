@@ -281,6 +281,23 @@ pub fn ensure_files(
     )
 }
 
+pub fn ensure_files_with_previous(
+    qc: &mut QueryClient,
+    api: TeldriveApi,
+    search: &FilesSearch,
+    previous_search: Option<&FilesSearch>,
+    cx: &mut Context<QueryClient>,
+) -> QuerySnapshot<ListFilesResponse> {
+    let key = keys::files(&search.scope_key());
+    let prev_key = previous_search.map(|p| keys::files(&p.scope_key()));
+    let _ = ensure_files(qc, api, search, cx);
+    qc.get_snapshot_with_previous(
+        &key,
+        prev_key.as_ref(),
+        std::time::Duration::from_secs(15),
+    )
+}
+
 pub fn ensure_trash(
     qc: &mut QueryClient,
     api: TeldriveApi,

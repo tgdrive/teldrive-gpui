@@ -626,9 +626,17 @@ fn render_files(
 ) -> AnyElement {
     let vw: f32 = window.viewport_size().width.into();
     let api = app.api.clone();
-    let snap = app
-        .query_client
-        .update(cx, |qc, cx| queries::ensure_files(qc, api, &search, cx));
+    let prev_files = match app.router.read(cx).previous_route() {
+        Some(TeldriveRoute::Files(prev)) => Some(prev.clone()),
+        _ => None,
+    };
+    let snap = app.query_client.update(cx, |qc, cx| {
+        queries::ensure_files_with_previous(qc, api, &search, prev_files.as_ref(), cx)
+    });
+    let raw_initial_loading = snap.data.is_none() && snap.error.is_none();
+    app.router
+        .update(cx, |r, cx| r.sync_loading(raw_initial_loading, cx));
+    let show_pending = app.router.read(cx).is_pending_visible();
 
     let mut content = div()
         .flex_1()
@@ -649,7 +657,7 @@ fn render_files(
         }
     }
 
-    let is_loading = snap.data.is_none() && snap.error.is_none();
+    let is_loading = raw_initial_loading && show_pending;
     let items: Vec<FileEntry> = snap
         .data
         .as_ref()
@@ -1342,6 +1350,27 @@ fn render_file_browser_card(
                     .gap(px(8.0))
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover_bg))
+                    .on_hover({
+                        let entity = entity.clone();
+                        let next = search.clone();
+                        let folder_target = folder_target.clone();
+                        move |hovered, _, cx| {
+                            if is_primary && let Some(ref path) = folder_target {
+                                if *hovered {
+                                    let mut target = next.clone();
+                                    target.path = path.clone();
+                                    target.parent_id = Some(file_id);
+                                    entity.update(cx, |this, cx| {
+                                        this.preload_intent(&TeldriveRoute::Files(target), cx);
+                                    });
+                                } else {
+                                    entity.update(cx, |this, cx| {
+                                        this.cancel_preload_intent(cx);
+                                    });
+                                }
+                            }
+                        }
+                    })
                     .on_click({
                         let entity = entity.clone();
                         let id_s = id_str.clone();
@@ -1520,6 +1549,27 @@ fn render_file_browser_card(
                         .items_center()
                         .gap(px(12.0))
                         .cursor_pointer()
+                        .on_hover({
+                            let entity = entity.clone();
+                            let next = search.clone();
+                            let folder_target = folder_target.clone();
+                            move |hovered, _, cx| {
+                                if is_primary && let Some(ref path) = folder_target {
+                                    if *hovered {
+                                        let mut target = next.clone();
+                                        target.path = path.clone();
+                                        target.parent_id = Some(file_id);
+                                        entity.update(cx, |this, cx| {
+                                            this.preload_intent(&TeldriveRoute::Files(target), cx);
+                                        });
+                                    } else {
+                                        entity.update(cx, |this, cx| {
+                                            this.cancel_preload_intent(cx);
+                                        });
+                                    }
+                                }
+                            }
+                        })
                         .on_click({
                             let entity = entity.clone();
                             let id_s = id_str.clone();

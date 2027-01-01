@@ -188,8 +188,21 @@ impl TeldriveApp {
         cx: &mut Context<Self>,
     ) -> Self {
         let api = TeldriveApi::from_persisted_or_env();
-        let router = cx.new(|_| Router::new(initial_route.clone()));
         let query_client = cx.new(|_| QueryClient::new());
+        let router = cx.new(|_| {
+            let mut r = Router::new(initial_route.clone());
+            if !start_demo {
+                let qc_loader = query_client.clone();
+                let api_loader = api.clone();
+                r.set_loader(move |route, _is_preload, cx| {
+                    let api = api_loader.clone();
+                    qc_loader.update(cx, |qc, cx| {
+                        queries::preload_route(route, qc, api, cx);
+                    });
+                });
+            }
+            r
+        });
         let toaster = cx.new(|_| ToasterState::new());
         cx.observe(&toaster, |_, _, cx| cx.notify()).detach();
         let focus_handle = cx.focus_handle();
@@ -1003,9 +1016,14 @@ impl TeldriveApp {
         if self.demo_mode {
             return;
         }
-        let api = self.api.clone();
-        self.query_client
-            .update(cx, |qc, cx| queries::preload_route(route, qc, api, cx));
+        let target = route.clone();
+        self.router
+            .update(cx, |r, cx| r.schedule_intent_preload(target, cx));
+    }
+
+    #[allow(dead_code)]
+    pub fn cancel_preload_intent(&mut self, cx: &mut Context<Self>) {
+        self.router.update(cx, |r, _| r.cancel_intent_preload());
     }
 
 

@@ -684,6 +684,96 @@ impl TeldriveApi {
         Ok(Some((bytes.to_vec(), content_type)))
     }
 
+    /// Build a raw `Cookie` header value (`k1=v1; k2=v2`) for external media
+    /// engines (like `libmpv`) that authenticate against the configured server.
+    pub fn cookie_header_for_server(&self) -> Option<String> {
+        let url = reqwest::Url::parse(&self.base_url).ok()?;
+        let hv = self.cookies.cookies(&url)?;
+        hv.to_str().ok().map(|s| s.to_string())
+    }
+
+    /// Authenticated content streaming URL for a file (`GET /api/v1/files/{id}/content/{name}`).
+    pub fn file_content_url(&self, file_id: uuid::Uuid, file_name: &str) -> String {
+        let encoded = file_name
+            .bytes()
+            .map(|b| {
+                if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+                    (b as char).to_string()
+                } else {
+                    format!("%{b:02X}")
+                }
+            })
+            .collect::<String>();
+        format!(
+            "{}/v1/files/{file_id}/content/{encoded}",
+            self.base_url.trim_end_matches('/')
+        )
+    }
+
+    /// Fetch raw file bytes from `GET /v1/files/{file_id}/content` with transparent
+    /// `401 Unauthorized` cookie refresh. When `max_bytes` is `Some(limit)`, a
+    /// `Range: bytes=0-{limit-1}` header is sent so large files aren't downloaded in full.
+    pub async fn fetch_file_bytes(
+        &self,
+        file_id: uuid::Uuid,
+        max_bytes: Option<usize>,
+    ) -> Result<(Vec<u8>, Option<String>), ApiError> {
+        let url = format!(
+            "{}/v1/files/{file_id}/content",
+            self.base_url.trim_end_matches('/')
+        );
+        let send_once = || {
+            let mut req = self.http.get(&url);
+            if let Some(limit) = max_bytes {
+                if limit > 0 {
+                    req = req.header(reqwest::header::RANGE, format!("bytes=0-{}", limit - 1));
+                }
+            }
+            req.send()
+        };
+
+        let resp = send_once()
+            .await
+            .map_err(|e| ApiError::network(format!("Network error: {e}")))?;
+
+        let resp = if resp.status() == reqwest::StatusCode::UNAUTHORIZED
+            && self.has_refresh_cookie()
+        {
+            self.refresh_cookie_session().await?;
+            send_once()
+                .await
+                .map_err(|e| ApiError::network(format!("Network error: {e}")))?
+        } else {
+            resp
+        };
+
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(ApiError {
+                status: Some(status.as_u16()),
+                message: format!("HTTP {}", status.as_u16()),
+                retryable: status.as_u16() == 429 || status.as_u16() >= 500,
+                retry_after_seconds: None,
+            });
+        }
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_string());
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| ApiError::network(format!("Failed to read file bytes: {e}")))?;
+        let mut out = bytes.to_vec();
+        if let Some(limit) = max_bytes {
+            if out.len() > limit {
+                out.truncate(limit);
+            }
+        }
+        Ok((out, content_type))
+    }
+
     fn build_client(base_url: &str, cookies: Arc<PersistentCookieJar>) -> (Client, reqwest::Client) {
         let http = reqwest::Client::builder()
             .cookie_provider(cookies)
