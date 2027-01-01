@@ -11,6 +11,8 @@ pub mod audio_viewer;
 pub mod code_viewer;
 pub mod image_viewer;
 pub mod mpv;
+#[cfg(target_os = "linux")]
+pub mod mpv_gl;
 pub mod pdf_viewer;
 pub mod video_skin;
 
@@ -340,10 +342,16 @@ impl TeldriveApp {
                 let cookie = self.api.cookie_header_for_server();
                 let cfg = self.caption_style_config();
                 let audio_only = item.kind == ViewerKind::Audio;
+                let wl_handles = self.wayland_handles;
                 if let Some(ref mut p) = self.preview {
                     p.loading = false;
-                    p.video
-                        .open_stream(url, cookie.as_deref(), audio_only, &cfg);
+                    p.video.open_stream(
+                        url,
+                        cookie.as_deref(),
+                        audio_only,
+                        &cfg,
+                        wl_handles,
+                    );
                 }
             }
             ViewerKind::Image | ViewerKind::Text | ViewerKind::Pdf => {
@@ -474,6 +482,15 @@ pub fn handle_preview_key_down(
             if p.video.settings_menu.is_some() || p.video.context_menu_pos.is_some() {
                 p.video.settings_menu = None;
                 p.video.context_menu_pos = None;
+                cx.notify();
+                return true;
+            }
+            if p.fullscreen {
+                p.fullscreen = false;
+                app.preview_owned_fullscreen = false;
+                if window.is_fullscreen() {
+                    window.toggle_fullscreen();
+                }
                 cx.notify();
                 return true;
             }
@@ -610,7 +627,12 @@ pub fn handle_preview_key_down(
                 }
                 "f" => {
                     p.fullscreen = !p.fullscreen;
+                    let fs = p.fullscreen;
                     p.video.touch();
+                    app.preview_owned_fullscreen = fs;
+                    if window.is_fullscreen() != fs {
+                        window.toggle_fullscreen();
+                    }
                     cx.notify();
                     return true;
                 }
@@ -956,10 +978,14 @@ pub fn render_preview_overlay(
                     header_hover,
                     {
                         let entity = entity.clone();
-                        move |_, _, cx| {
+                        move |_, window, cx| {
                             entity.update(cx, |this, cx| {
                                 if let Some(ref mut p) = this.preview {
                                     p.fullscreen = !p.fullscreen;
+                                    this.preview_owned_fullscreen = p.fullscreen;
+                                    if window.is_fullscreen() != p.fullscreen {
+                                        window.toggle_fullscreen();
+                                    }
                                     cx.notify();
                                 }
                             });
@@ -1070,16 +1096,24 @@ pub fn render_preview_overlay(
         }
     };
 
+    let video_gpu = preview.video.uses_gpu_subsurface();
+    let hide_header_in_fs =
+        is_fullscreen && item.kind == ViewerKind::Video && !preview.video.controls_visible();
+
     let modal_shell = div()
         .id("preview-dialog-shell")
         .track_focus(&app.preview_focus_handle)
         .size_full()
-        .when(!is_fullscreen, |d| {
+        .when(!is_fullscreen && !video_gpu, |d| {
             d.rounded(px(16.0))
                 .border_1()
                 .border_color(header_border)
         })
-        .bg(gpui::hsla(0.0, 0.0, 0.05, 0.98))
+        .bg(if video_gpu {
+            gpui::transparent_black()
+        } else {
+            gpui::hsla(0.0, 0.0, 0.05, 0.98)
+        })
         .overflow_hidden()
         .flex()
         .flex_col()
@@ -1089,7 +1123,7 @@ pub fn render_preview_overlay(
                 cx.stop_propagation();
             }
         }))
-        .child(header)
+        .when(!hide_header_in_fs, |d| d.child(header))
         .child(body);
 
     Some(
@@ -1098,8 +1132,12 @@ pub fn render_preview_overlay(
                 .id("preview-overlay-backdrop")
                 .absolute()
                 .inset_0()
-                .bg(backdrop_bg)
-                .when(!is_fullscreen, |d| d.p(px(24.0)))
+                .bg(if video_gpu {
+                    gpui::transparent_black()
+                } else {
+                    backdrop_bg
+                })
+                .when(!is_fullscreen && !video_gpu, |d| d.p(px(24.0)))
                 .flex()
                 .items_center()
                 .justify_center()

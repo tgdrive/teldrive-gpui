@@ -86,6 +86,7 @@ impl VideoPlayerState {
         cookie_header: Option<&str>,
         audio_only: bool,
         caption_cfg: &CaptionStyleConfig,
+        wayland_handles: Option<(usize, usize)>,
     ) {
         self.last_snapshot_poll = None;
         self.engine = None;
@@ -97,7 +98,7 @@ impl VideoPlayerState {
         self.context_menu_pos = None;
         self.last_activity = Instant::now();
 
-        match MpvEngine::new(audio_only, cookie_header) {
+        match MpvEngine::new(audio_only, cookie_header, wayland_handles) {
             Ok(mut engine) => {
                 engine.apply_caption_style(caption_cfg);
                 if let Err(err) = engine.load_url(&url) {
@@ -110,6 +111,12 @@ impl VideoPlayerState {
                 self.error = Some(err);
             }
         }
+    }
+
+    pub fn uses_gpu_subsurface(&self) -> bool {
+        self.engine
+            .as_ref()
+            .is_some_and(|e| e.uses_gpu_subsurface())
     }
 
     pub fn stop(&mut self) -> Option<Arc<gpui::RenderImage>> {
@@ -268,6 +275,8 @@ pub fn render_video_player(
         (snap.volume / 100.0).clamp(0.0, 1.0) as f32
     };
 
+    let uses_gpu = st.uses_gpu_subsurface();
+
     // Main video stage
     let mut stage = div()
         .id("vjs-video-stage")
@@ -275,7 +284,11 @@ pub fn render_video_player(
         .flex_1()
         .min_h_0()
         .w_full()
-        .bg(gpui::hsla(0.0, 0.0, 0.03, 1.0))
+        .bg(if uses_gpu {
+            gpui::transparent_black()
+        } else {
+            gpui::hsla(0.0, 0.0, 0.03, 1.0)
+        })
         .overflow_hidden()
         .flex()
         .items_center()
@@ -296,7 +309,7 @@ pub fn render_video_player(
         })
         .on_mouse_down(MouseButton::Left, {
             let entity = entity.clone();
-            move |_: &MouseDownEvent, _, cx| {
+            move |_: &MouseDownEvent, window, cx| {
                 entity.update(cx, |this, cx| {
                     if let Some(ref mut p) = this.preview {
                         p.video.context_menu_pos = None;
@@ -315,6 +328,10 @@ pub fn render_video_player(
                         p.video.touch();
                         if is_double {
                             p.fullscreen = !p.fullscreen;
+                            this.preview_owned_fullscreen = p.fullscreen;
+                            if window.is_fullscreen() != p.fullscreen {
+                                window.toggle_fullscreen();
+                            }
                         } else if let Some(ref engine) = p.video.engine {
                             if p.video.snapshot.ended {
                                 engine.seek_absolute(0.0);
@@ -341,6 +358,30 @@ pub fn render_video_player(
                 });
             }
         });
+
+    if uses_gpu {
+        let entity_rect = entity.clone();
+        stage = stage.child(
+            gpui::canvas(
+                move |bounds, window, cx| {
+                    let scale = window.scale_factor();
+                    let x = f32::from(bounds.origin.x).round() as i32;
+                    let y = f32::from(bounds.origin.y).round() as i32;
+                    let w = f32::from(bounds.size.width).round().max(64.0) as i32;
+                    let h = f32::from(bounds.size.height).round().max(64.0) as i32;
+                    entity_rect.read(cx).preview.as_ref().and_then(|p| {
+                        p.video
+                            .engine
+                            .as_ref()
+                            .map(|e| e.set_surface_rect(x, y, w, h, scale))
+                    });
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        );
+    }
 
     if let Some(rimg) = frame_opt {
         stage = stage.child(
@@ -814,10 +855,14 @@ pub fn render_video_player(
                                 hover_bg,
                                 {
                                     let entity = entity.clone();
-                                    move |_, _, cx| {
+                                    move |_, window, cx| {
                                         entity.update(cx, |this, cx| {
                                             if let Some(ref mut p) = this.preview {
                                                 p.fullscreen = !p.fullscreen;
+                                                this.preview_owned_fullscreen = p.fullscreen;
+                                                if window.is_fullscreen() != p.fullscreen {
+                                                    window.toggle_fullscreen();
+                                                }
                                                 cx.notify();
                                             }
                                         });

@@ -16,21 +16,40 @@ use image::{Frame, RgbaImage};
 use libloading::{Library, Symbol};
 use smallvec::smallvec;
 
+#[cfg(target_os = "linux")]
+use crate::preview::mpv_gl::{SurfaceRect, WaylandMpvGl};
+
 #[repr(C)]
-struct MpvHandle {
+pub(crate) struct MpvHandle {
     _private: [u8; 0],
 }
 
 #[repr(C)]
-struct MpvRenderContext {
+pub(crate) struct MpvRenderContext {
     _private: [u8; 0],
 }
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct MpvRenderParam {
-    param_type: c_int,
-    data: *mut c_void,
+pub(crate) struct MpvRenderParam {
+    pub(crate) param_type: c_int,
+    pub(crate) data: *mut c_void,
+}
+
+#[cfg(target_os = "linux")]
+#[repr(C)]
+pub(crate) struct MpvOpenGLInitParams {
+    pub(crate) get_proc_address: unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_void,
+    pub(crate) get_proc_address_ctx: *mut c_void,
+}
+
+#[cfg(target_os = "linux")]
+#[repr(C)]
+pub(crate) struct MpvOpenGLFbo {
+    pub(crate) fbo: c_int,
+    pub(crate) w: c_int,
+    pub(crate) h: c_int,
+    pub(crate) internal_format: c_int,
 }
 
 const MPV_FORMAT_STRING: c_int = 1;
@@ -38,14 +57,22 @@ const MPV_FORMAT_FLAG: c_int = 3;
 const MPV_FORMAT_INT64: c_int = 4;
 const MPV_FORMAT_DOUBLE: c_int = 5;
 
-const MPV_RENDER_PARAM_INVALID: c_int = 0;
-const MPV_RENDER_PARAM_API_TYPE: c_int = 1;
+pub(crate) const MPV_RENDER_PARAM_INVALID: c_int = 0;
+pub(crate) const MPV_RENDER_PARAM_API_TYPE: c_int = 1;
+#[cfg(target_os = "linux")]
+pub(crate) const MPV_RENDER_PARAM_OPENGL_INIT_PARAMS: c_int = 2;
+#[cfg(target_os = "linux")]
+pub(crate) const MPV_RENDER_PARAM_OPENGL_FBO: c_int = 3;
+#[cfg(target_os = "linux")]
+pub(crate) const MPV_RENDER_PARAM_FLIP_Y: c_int = 4;
+#[cfg(target_os = "linux")]
+pub(crate) const MPV_RENDER_PARAM_WL_DISPLAY: c_int = 9;
 const MPV_RENDER_PARAM_SW_SIZE: c_int = 17;
 const MPV_RENDER_PARAM_SW_FORMAT: c_int = 18;
 const MPV_RENDER_PARAM_SW_STRIDE: c_int = 19;
 const MPV_RENDER_PARAM_SW_POINTER: c_int = 20;
 
-const MPV_RENDER_UPDATE_FRAME: u64 = 1;
+pub(crate) const MPV_RENDER_UPDATE_FRAME: u64 = 1;
 
 type FnMpvCreate = unsafe extern "C" fn() -> *mut MpvHandle;
 type FnMpvInitialize = unsafe extern "C" fn(*mut MpvHandle) -> c_int;
@@ -63,22 +90,22 @@ type FnMpvGetPropertyString = unsafe extern "C" fn(*mut MpvHandle, *const c_char
 type FnMpvFree = unsafe extern "C" fn(*mut c_void);
 type FnMpvErrorString = unsafe extern "C" fn(c_int) -> *const c_char;
 
-type FnMpvRenderContextCreate = unsafe extern "C" fn(
+pub(crate) type FnMpvRenderContextCreate = unsafe extern "C" fn(
     *mut *mut MpvRenderContext,
     *mut MpvHandle,
     *mut MpvRenderParam,
 ) -> c_int;
-type FnMpvRenderContextSetUpdateCb = unsafe extern "C" fn(
+pub(crate) type FnMpvRenderContextSetUpdateCb = unsafe extern "C" fn(
     *mut MpvRenderContext,
     Option<unsafe extern "C" fn(*mut c_void)>,
     *mut c_void,
 );
-type FnMpvRenderContextUpdate = unsafe extern "C" fn(*mut MpvRenderContext) -> u64;
-type FnMpvRenderContextRender =
+pub(crate) type FnMpvRenderContextUpdate = unsafe extern "C" fn(*mut MpvRenderContext) -> u64;
+pub(crate) type FnMpvRenderContextRender =
     unsafe extern "C" fn(*mut MpvRenderContext, *mut MpvRenderParam) -> c_int;
-type FnMpvRenderContextFree = unsafe extern "C" fn(*mut MpvRenderContext);
+pub(crate) type FnMpvRenderContextFree = unsafe extern "C" fn(*mut MpvRenderContext);
 
-struct MpvVtable {
+pub(crate) struct MpvVtable {
     _lib: Library,
     create: FnMpvCreate,
     initialize: FnMpvInitialize,
@@ -91,11 +118,11 @@ struct MpvVtable {
     get_property_string: FnMpvGetPropertyString,
     free: FnMpvFree,
     error_string: FnMpvErrorString,
-    render_context_create: FnMpvRenderContextCreate,
-    render_context_set_update_cb: FnMpvRenderContextSetUpdateCb,
-    render_context_update: FnMpvRenderContextUpdate,
-    render_context_render: FnMpvRenderContextRender,
-    render_context_free: FnMpvRenderContextFree,
+    pub(crate) render_context_create: FnMpvRenderContextCreate,
+    pub(crate) render_context_set_update_cb: FnMpvRenderContextSetUpdateCb,
+    pub(crate) render_context_update: FnMpvRenderContextUpdate,
+    pub(crate) render_context_render: FnMpvRenderContextRender,
+    pub(crate) render_context_free: FnMpvRenderContextFree,
 }
 
 unsafe impl Send for MpvVtable {}
@@ -158,7 +185,7 @@ impl MpvVtable {
         }
     }
 
-    fn err_text(&self, code: c_int) -> String {
+    pub(crate) fn err_text(&self, code: c_int) -> String {
         unsafe {
             let ptr = (self.error_string)(code);
             if ptr.is_null() {
@@ -279,6 +306,8 @@ pub struct MpvEngine {
     vt: Arc<MpvVtable>,
     handle: *mut MpvHandle,
     render_ctx: *mut MpvRenderContext,
+    #[cfg(target_os = "linux")]
+    gl_subsurface: Option<WaylandMpvGl>,
     wake: Arc<RenderWake>,
     latest_frame: Arc<Mutex<Option<Arc<RenderImage>>>>,
     frame_seq: Arc<AtomicU64>,
@@ -300,7 +329,11 @@ pub struct MpvEngine {
 unsafe impl Send for MpvEngine {}
 
 impl MpvEngine {
-    pub fn new(audio_only: bool, cookie_header: Option<&str>) -> Result<Self, String> {
+    pub fn new(
+        audio_only: bool,
+        cookie_header: Option<&str>,
+        wayland_handles: Option<(usize, usize)>,
+    ) -> Result<Self, String> {
         let vt = Arc::new(MpvVtable::load()?);
         let handle = unsafe { (vt.create)() };
         if handle.is_null() {
@@ -315,15 +348,27 @@ impl MpvEngine {
             }
         };
 
+        let want_gl = cfg!(target_os = "linux") && !audio_only && wayland_handles.is_some();
+
         set_opt("vo", if audio_only { "null" } else { "libmpv" });
         if audio_only {
             set_opt("vid", "no");
         } else {
-            set_opt("hwdec", "auto-copy");
+            // Try zero-copy GPU hwdec first, falling back to v4l2m2m-copy (e.g. Qualcomm Iris).
+            set_opt("hwdec", "auto,v4l2m2m-copy");
             set_opt("vd-lavc-threads", "0");
-            set_opt("sws-scaler", "fast-bilinear");
-            set_opt("sws-fast", "yes");
-            set_opt("dither", "no");
+            if want_gl {
+                // Full mpv GPU shader quality: accurate color, HDR tone-mapping, crisp native-res subs.
+                set_opt("tone-mapping", "auto");
+                set_opt("blend-subtitles", "no");
+                set_opt("sub-scale-with-window", "yes");
+                set_opt("sub-use-margins", "yes");
+                set_opt("sub-margin-y", "28");
+            } else {
+                set_opt("sws-scaler", "fast-bilinear");
+                set_opt("sws-fast", "yes");
+                set_opt("dither", "no");
+            }
             set_opt("framedrop", "vo");
             set_opt("keep-open", "yes");
         }
@@ -363,7 +408,43 @@ impl MpvEngine {
         let mut render_ctx: *mut MpvRenderContext = std::ptr::null_mut();
         let mut render_thread: Option<JoinHandle<()>> = None;
 
-        if !audio_only {
+        #[cfg(target_os = "linux")]
+        let mut gl_subsurface: Option<WaylandMpvGl> = None;
+
+        #[cfg(target_os = "linux")]
+        if !audio_only
+            && let Some((wl_dpy, wl_surf)) = wayland_handles
+        {
+            match WaylandMpvGl::start(
+                Arc::clone(&vt),
+                handle,
+                wl_dpy as *mut c_void,
+                wl_surf as *mut c_void,
+                SurfaceRect::default(),
+            ) {
+                Ok(gl) => {
+                    gl_subsurface = Some(gl);
+                }
+                Err(err) => {
+                    eprintln!("Wayland EGL mpv subsurface unavailable, falling back to sw: {err}");
+                }
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = wayland_handles;
+
+        let need_sw = !audio_only && {
+            #[cfg(target_os = "linux")]
+            {
+                gl_subsurface.is_none()
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                true
+            }
+        };
+
+        if need_sw {
             let api_sw = CString::new("sw").unwrap();
             let mut params = [
                 MpvRenderParam {
@@ -460,7 +541,6 @@ impl MpvEngine {
                             continue;
                         }
 
-                        // `"bgra"` writes B, G, R, A=255 directly in native SIMD — zero Rust pixel loop.
                         if let Some(img) = RgbaImage::from_raw(w, h, buf) {
                             let render_img =
                                 Arc::new(RenderImage::new(smallvec![Frame::new(img)]));
@@ -480,6 +560,8 @@ impl MpvEngine {
             vt,
             handle,
             render_ctx,
+            #[cfg(target_os = "linux")]
+            gl_subsurface,
             wake,
             latest_frame,
             frame_seq,
@@ -704,16 +786,16 @@ impl MpvEngine {
                 self.set_property_f64("sub-shadow-offset", 0.0);
             }
             "shadow" => {
-                self.set_property_f64("sub-border-size", 0.0);
-                self.set_property_f64("sub-shadow-offset", 2.0);
+                self.set_property_f64("sub-border-size", 2.0);
+                self.set_property_f64("sub-shadow-offset", 1.5);
             }
             _ => {
-                self.set_property_f64("sub-border-size", 2.0);
+                self.set_property_f64("sub-border-size", 2.5);
                 self.set_property_f64("sub-shadow-offset", 0.0);
             }
         }
         self.set_property_f64("sub-delay", cfg.delay_secs);
-        self.set_property_i64("sub-pos", (100 - cfg.pos_percent).clamp(10, 100));
+        self.set_property_i64("sub-pos", (92 - cfg.pos_percent).clamp(10, 96));
     }
 
     pub fn poll_snapshot(&mut self) -> MpvSnapshot {
@@ -865,6 +947,32 @@ impl MpvEngine {
         }
     }
 
+    pub fn uses_gpu_subsurface(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.gl_subsurface.is_some()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
+
+    pub fn set_surface_rect(&self, x: i32, y: i32, width: i32, height: i32, scale: f32) {
+        #[cfg(target_os = "linux")]
+        if let Some(ref gl) = self.gl_subsurface {
+            gl.set_rect(SurfaceRect {
+                x,
+                y,
+                width,
+                height,
+                scale,
+            });
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = (x, y, width, height, scale);
+    }
+
     pub fn take_last_frame(&mut self) -> Option<Arc<RenderImage>> {
         self.last_frame.take()
     }
@@ -876,6 +984,11 @@ impl MpvEngine {
 
 impl Drop for MpvEngine {
     fn drop(&mut self) {
+        // Destroy GL subsurface & its mpv render context BEFORE terminating mpv handle.
+        #[cfg(target_os = "linux")]
+        {
+            self.gl_subsurface.take();
+        }
         if let Ok(mut st) = self.wake.state.lock() {
             st.shutdown = true;
             self.wake.cv.notify_all();
@@ -903,7 +1016,12 @@ impl Drop for MpvEngine {
 
 fn hex_with_alpha(hex: &str, opacity: f64) -> String {
     let clean = hex.trim().trim_start_matches('#');
-    let alpha = (opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let norm = if opacity > 1.0 {
+        (opacity / 100.0).clamp(0.0, 1.0)
+    } else {
+        opacity.clamp(0.0, 1.0)
+    };
+    let alpha = (norm * 255.0).round() as u8;
     if clean.len() == 6 {
         format!("#{alpha:02X}{clean}")
     } else {

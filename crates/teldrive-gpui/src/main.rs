@@ -181,6 +181,8 @@ pub struct TeldriveApp {
     pub toaster: Entity<ToasterState>,
     pub preview: Option<preview::PreviewState>,
     pub preview_media_loop_active: bool,
+    pub preview_owned_fullscreen: bool,
+    pub wayland_handles: Option<(usize, usize)>,
     pub preview_find_input: Entity<InputState>,
     pub pdf_password_input: Entity<InputState>,
     pub pdf_page_input: Entity<InputState>,
@@ -418,7 +420,7 @@ impl TeldriveApp {
             pref_caption_edge_style: "shadow",
             pref_caption_font_scale: 100.0,
             pref_caption_text_opacity: 100.0,
-            pref_caption_bg_opacity: 75.0,
+            pref_caption_bg_opacity: 0.0,
             pref_caption_line_height: 1.35,
             pref_caption_text_color: "#ffffff",
             pref_caption_bg_color: "#000000",
@@ -443,6 +445,8 @@ impl TeldriveApp {
             toaster,
             preview: None,
             preview_media_loop_active: false,
+            preview_owned_fullscreen: false,
+            wayland_handles: None,
             preview_find_input,
             pdf_password_input,
             pdf_page_input,
@@ -1307,6 +1311,43 @@ fn route_page_title(route: &TeldriveRoute) -> &'static str {
 
 impl Render for TeldriveApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(target_os = "linux")]
+        if self.wayland_handles.is_none() {
+            use raw_window_handle::{
+                HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
+            };
+            if let (Ok(dh), Ok(wh)) = (window.display_handle(), window.window_handle()) {
+                if let (RawDisplayHandle::Wayland(wd), RawWindowHandle::Wayland(ww)) =
+                    (dh.as_raw(), wh.as_raw())
+                {
+                    self.wayland_handles =
+                        Some((wd.display.as_ptr() as usize, ww.surface.as_ptr() as usize));
+                }
+            }
+        }
+
+        if self.preview.is_none() && self.preview_owned_fullscreen {
+            self.preview_owned_fullscreen = false;
+            if window.is_fullscreen() {
+                window.toggle_fullscreen();
+            }
+        }
+
+        let video_gpu_active = self
+            .preview
+            .as_ref()
+            .is_some_and(|p| p.video.uses_gpu_subsurface());
+        window.set_background_appearance(if video_gpu_active {
+            gpui::WindowBackgroundAppearance::Transparent
+        } else {
+            gpui::WindowBackgroundAppearance::Opaque
+        });
+
+        if video_gpu_active {
+            return preview::render_preview_overlay(self, window, cx)
+                .unwrap_or_else(|| div().into_any_element());
+        }
+
         let hero_theme = cx.hero_theme().clone();
         let c = &hero_theme.colors;
         let current_route = self.router.read(cx).current().clone();
