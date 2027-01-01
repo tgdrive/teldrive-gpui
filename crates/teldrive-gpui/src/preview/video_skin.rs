@@ -43,9 +43,6 @@ pub struct VideoPlayerState {
     pub stream_url: String,
     pub error: Option<String>,
     pub show_remaining: bool,
-    pub volume_popover_open: bool,
-    pub vol_btn_hovered: bool,
-    pub vol_popover_hovered: bool,
     pub settings_menu: Option<SettingsSubmenu>,
     pub context_menu_pos: Option<(f32, f32)>,
     pub last_activity: Instant,
@@ -82,9 +79,6 @@ impl VideoPlayerState {
             stream_url: String::new(),
             error: None,
             show_remaining: false,
-            volume_popover_open: false,
-            vol_btn_hovered: false,
-            vol_popover_hovered: false,
             settings_menu: None,
             context_menu_pos: None,
             last_activity: Instant::now(),
@@ -131,9 +125,6 @@ impl VideoPlayerState {
         self.stream_url = url.clone();
         self.error = None;
         self.settings_menu = None;
-        self.volume_popover_open = false;
-        self.vol_btn_hovered = false;
-        self.vol_popover_hovered = false;
         self.context_menu_pos = None;
         self.last_activity = Instant::now();
 
@@ -221,7 +212,6 @@ impl VideoPlayerState {
             || self.snapshot.ended
             || self.snapshot.buffering
             || self.controls_hovered
-            || self.volume_popover_open
             || self.settings_menu.is_some()
             || self.scrubbing
             || self.vol_dragging
@@ -236,18 +226,12 @@ impl VideoPlayerState {
         Some(((mouse_x - origin_x) / width).clamp(0.0, 1.0))
     }
 
-    pub fn vol_ratio_for_y(&self, mouse_y: f32) -> Option<f32> {
-        let (origin_y, height) = (*self.vol_slider_bounds.lock().ok()?)?;
-        if height <= 1.0 {
+    pub fn vol_ratio_for_x(&self, mouse_x: f32) -> Option<f32> {
+        let (origin_x, width) = (*self.vol_slider_bounds.lock().ok()?)?;
+        if width <= 1.0 {
             return None;
         }
-        // Top of track = 1.0, bottom of track = 0.0
-        Some((1.0 - (mouse_y - origin_y) / height).clamp(0.0, 1.0))
-    }
-
-    pub fn sync_volume_popover(&mut self) {
-        self.volume_popover_open =
-            self.vol_btn_hovered || self.vol_popover_hovered || self.vol_dragging;
+        Some(((mouse_x - origin_x) / width).clamp(0.0, 1.0))
     }
 
     pub fn set_aspect_ratio(&mut self, preset: AspectRatioPreset) {
@@ -448,10 +432,9 @@ pub fn render_video_player(
                         } else if p.video.vol_dragging {
                             if ev.pressed_button != Some(MouseButton::Left) {
                                 p.video.vol_dragging = false;
-                                p.video.sync_volume_popover();
                                 changed = true;
                             } else if let Some(rel) =
-                                p.video.vol_ratio_for_y(f32::from(ev.position.y))
+                                p.video.vol_ratio_for_x(f32::from(ev.position.x))
                                 && let Some(ref engine) = p.video.engine
                             {
                                 let vol = (rel * 100.0) as f64;
@@ -499,7 +482,6 @@ pub fn render_video_player(
                         }
                         if p.video.vol_dragging {
                             p.video.vol_dragging = false;
-                            p.video.sync_volume_popover();
                             p.video.touch();
                             changed = true;
                         }
@@ -538,7 +520,6 @@ pub fn render_video_player(
                         }
                         if p.video.vol_dragging {
                             p.video.vol_dragging = false;
-                            p.video.sync_volume_popover();
                             changed = true;
                         }
                         if changed {
@@ -928,107 +909,78 @@ pub fn render_video_player(
 
         let captions_active = snap.active_sid.is_some();
         let vol_bounds_cell = st.vol_slider_bounds.clone();
-        let volume_popover = st.volume_popover_open.then(|| {
-            div()
-                .id("vjs-volume-popover-bridge")
-                .absolute()
-                .bottom(px(26.0))
-                .left(px(0.0))
-                .pb(px(12.0))
-                .on_hover({
-                    let entity = entity.clone();
-                    move |hovered, _, cx| {
-                        entity.update(cx, |this, cx| {
-                            if let Some(ref mut p) = this.preview {
-                                p.video.vol_popover_hovered = *hovered;
-                                p.video.sync_volume_popover();
-                                cx.notify();
-                            }
-                        });
-                    }
-                })
-                .child(
-                    div()
-                        .id("vjs-volume-popover")
-                        .occlude()
-                        .w(px(36.0))
-                        .h(px(110.0))
-                        .py(px(10.0))
-                        .rounded(px(12.0))
-                        .bg(glass_bg)
-                        .border_1()
-                        .border_color(glass_border)
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                .on_mouse_down(MouseButton::Left, {
-                    let entity = entity.clone();
-                    move |ev: &MouseDownEvent, _, cx| {
-                        cx.stop_propagation();
-                        entity.update(cx, |this, cx| {
-                            if let Some(ref mut p) = this.preview
-                                && let Some(rel) =
-                                    p.video.vol_ratio_for_y(f32::from(ev.position.y))
-                                && let Some(ref engine) = p.video.engine
-                            {
-                                let vol = (rel * 100.0) as f64;
-                                p.video.vol_dragging = true;
-                                engine.set_muted(false);
-                                engine.set_volume(vol);
-                                p.video.snapshot.muted = false;
-                                p.video.snapshot.volume = vol;
-                                p.video.touch();
-                                cx.notify();
-                            }
-                        });
-                    }
-                })
-                .child(
-                    div()
-                        .relative()
-                        .w(px(4.0))
-                        .h(px(86.0))
-                        .rounded_full()
-                        .bg(track_bg)
-                        .child(
-                            gpui::canvas(
-                                move |bounds, _, _| {
-                                    let y = f32::from(bounds.origin.y);
-                                    let h = f32::from(bounds.size.height).max(1.0);
-                                    if let Ok(mut g) = vol_bounds_cell.lock() {
-                                        *g = Some((y, h));
-                                    }
-                                },
-                                |_, _, _, _| {},
-                            )
+        let volume_slider = div()
+            .id("vjs-volume-slider")
+            .w(px(76.0))
+            .h(px(30.0))
+            .px(px(6.0))
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, {
+                let entity = entity.clone();
+                move |ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    entity.update(cx, |this, cx| {
+                        if let Some(ref mut p) = this.preview
+                            && let Some(rel) =
+                                p.video.vol_ratio_for_x(f32::from(ev.position.x))
+                            && let Some(ref engine) = p.video.engine
+                        {
+                            let vol = (rel * 100.0) as f64;
+                            p.video.vol_dragging = true;
+                            engine.set_muted(false);
+                            engine.set_volume(vol);
+                            p.video.snapshot.muted = false;
+                            p.video.snapshot.volume = vol;
+                            p.video.touch();
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .h(px(4.0))
+                    .rounded_full()
+                    .bg(track_bg)
+                    .child(
+                        gpui::canvas(
+                            move |bounds, _, _| {
+                                let x = f32::from(bounds.origin.x);
+                                let w = f32::from(bounds.size.width).max(1.0);
+                                if let Ok(mut g) = vol_bounds_cell.lock() {
+                                    *g = Some((x, w));
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+                    .child(
+                        div()
                             .absolute()
-                            .inset_0(),
-                        )
-                        .child(
-                            div()
-                                .absolute()
-                                .bottom_0()
-                                .left_0()
-                                .right_0()
-                                .h(relative(vol_pct))
-                                .rounded_full()
-                                .bg(c.accent),
-                        )
-                        .child(
-                            div()
-                                .absolute()
-                                .bottom(relative(vol_pct))
-                                .left(px(-4.0))
-                                .mb(px(-6.0))
-                                .size(px(12.0))
-                                .rounded_full()
-                                .bg(fg),
-                        ),
-                )
-                )
-        });
+                            .top_0()
+                            .bottom_0()
+                            .left_0()
+                            .w(relative(vol_pct))
+                            .rounded_full()
+                            .bg(c.accent),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(-4.0))
+                            .left(relative(vol_pct))
+                            .ml(px(-6.0))
+                            .size(px(12.0))
+                            .rounded_full()
+                            .bg(fg),
+                    ),
+            );
 
         let controls_bar = div()
             .id("vjs-controls-bar")
@@ -1136,19 +1088,10 @@ pub fn render_video_player(
                             .child(
                                 div()
                                     .id("vjs-vol-wrap")
-                                    .relative()
-                                    .on_hover({
-                                        let entity = entity.clone();
-                                        move |hovered, _, cx| {
-                                            entity.update(cx, |this, cx| {
-                                                if let Some(ref mut p) = this.preview {
-                                                    p.video.vol_btn_hovered = *hovered;
-                                                    p.video.sync_volume_popover();
-                                                    cx.notify();
-                                                }
-                                            });
-                                        }
-                                    })
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(2.0))
                                     .child(vjs_text_btn(
                                         "vjs-mute-btn",
                                         if snap.muted || snap.volume <= 0.1 {
@@ -1174,7 +1117,7 @@ pub fn render_video_player(
                                             }
                                         },
                                     ))
-                                    .when_some(volume_popover, |d, pop| d.child(pop)),
+                                    .child(volume_slider),
                             )
                             .child(
                                 div()
