@@ -1861,6 +1861,14 @@ fn render_uploads(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> AnyEl
                     });
                 }
             }
+        })
+        .on_close({
+            let entity = entity.clone();
+            move |_, cx| {
+                entity.update(cx, |this, cx| {
+                    this.close_select("select-upload-conflict", cx);
+                });
+            }
         }),
     );
 
@@ -2077,6 +2085,14 @@ fn render_appearance(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> An
                     });
                 }
             }
+        })
+        .on_close({
+            let entity = entity.clone();
+            move |_, cx| {
+                entity.update(cx, |this, cx| {
+                    this.close_select("select-appearance-lang", cx);
+                });
+            }
         }),
     );
 
@@ -2249,6 +2265,14 @@ fn render_reader(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> AnyEle
                     });
                 }
             }
+        })
+        .on_close({
+            let entity = entity.clone();
+            move |_, cx| {
+                entity.update(cx, |this, cx| {
+                    this.close_select("select-reader-limit", cx);
+                });
+            }
         }),
     );
 
@@ -2392,6 +2416,14 @@ fn render_player(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> AnyEle
                                 cx.notify();
                             });
                         }
+                    }
+                })
+                .on_close({
+                    let entity = entity.clone();
+                    move |_, cx| {
+                        entity.update(cx, |this, cx| {
+                            this.close_select(prefix, cx);
+                        });
                     }
                 }),
             )

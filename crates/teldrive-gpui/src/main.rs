@@ -50,7 +50,7 @@ use crate::router::{
     FilesSearch, SearchParams, SettingsTab, SharedBrowseParams, TaskSearch, TeldriveRoute,
 };
 
-actions!(teldrive, [FocusSearch, CloseOverlay, NavigateUp]);
+actions!(teldrive, [FocusSearch, NavigateUp]);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoginMethod {
@@ -620,6 +620,20 @@ impl TeldriveApp {
         if !start_demo && initial_route == TeldriveRoute::Login && app.api.has_session_cookies() {
             app.restore_persisted_session(cx);
         }
+        cx.observe_keystrokes(|this, event, window, cx| {
+            if event.keystroke.key == "escape"
+                && !event.keystroke.modifiers.control
+                && !event.keystroke.modifiers.alt
+                && !event.keystroke.modifiers.platform
+                && !event.keystroke.modifiers.shift
+            {
+                if this.preview.is_some() {
+                    return;
+                }
+                this.dismiss_top_overlay(window, cx);
+            }
+        })
+        .detach();
         app
     }
 
@@ -952,6 +966,16 @@ impl TeldriveApp {
         .detach();
     }
 
+    pub fn has_any_menu_open(&self) -> bool {
+        self.account_menu_open
+            || self.sort_menu_open
+            || self.upload_menu_open
+            || self.search_filters_open
+            || self.tasks_status_menu_open
+            || self.tasks_queues_menu_open
+            || self.mobile_sidebar_open
+    }
+
     pub fn close_all_menus(&mut self) {
         self.account_menu_open = false;
         self.sort_menu_open = false;
@@ -970,6 +994,13 @@ impl TeldriveApp {
             self.open_select_id = Some(id);
         }
         cx.notify();
+    }
+
+    pub fn close_select(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        if self.open_select_id == Some(id) {
+            self.open_select_id = None;
+            cx.notify();
+        }
     }
 
     pub fn reset_login_flow(&mut self, cx: &mut Context<Self>) {
@@ -1568,20 +1599,20 @@ impl TeldriveApp {
         cx.notify();
     }
 
-    pub fn on_close_overlay(&mut self, _: &CloseOverlay, _: &mut Window, cx: &mut Context<Self>) {
-        if self.active_modal.is_some() {
+    pub fn dismiss_top_overlay(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.open_select_id.is_some() {
+            self.open_select_id = None;
+        } else if self.active_modal.is_some() {
             self.close_modal(cx);
             return;
-        } else if self.mobile_sidebar_open
-            || self.sort_menu_open
-            || self.upload_menu_open
-            || self.account_menu_open
-            || self.tasks_status_menu_open
-            || self.tasks_queues_menu_open
-        {
+        } else if self.has_any_menu_open() {
             self.close_all_menus();
+        } else if self.transfer_shelf_open {
+            self.transfer_shelf_open = false;
         } else if !self.selected_ids.is_empty() {
             self.selected_ids.clear();
+        } else {
+            return;
         }
         cx.notify();
     }
@@ -1901,7 +1932,16 @@ impl Render for TeldriveApp {
                                 PopoverCard::new()
                                     .w(px(236.0))
                                     .p(px(6.0))
-                                .gap(px(2.0))
+                                    .gap(px(2.0))
+                                    .on_close({
+                                        let entity = entity.clone();
+                                        move |_, cx| {
+                                            entity.update(cx, |this, cx| {
+                                                this.account_menu_open = false;
+                                                cx.notify();
+                                            });
+                                        }
+                                    })
                                 .child(
                                     div()
                                         .id("account-menu-settings")
@@ -1981,14 +2021,16 @@ impl Render for TeldriveApp {
                     .when(!effective_collapsed, |d| d.gap(px(12.0)))
                     .cursor_pointer()
                     .hover(move |s| s.bg(default_hover_bg))
-                    .on_click({
-                        let entity = entity.clone();
-                        move |_, _, cx| {
-                            entity.update(cx, |this, cx| {
-                                this.account_menu_open = !this.account_menu_open;
-                                cx.notify();
-                            });
-                        }
+                    .when(!self.account_menu_open, |d| {
+                        d.on_click({
+                            let entity = entity.clone();
+                            move |_, _, cx| {
+                                entity.update(cx, |this, cx| {
+                                    this.account_menu_open = true;
+                                    cx.notify();
+                                });
+                            }
+                        })
                     })
                     .child({
                         let display_name = me_profile
@@ -2810,17 +2852,6 @@ impl Render for TeldriveApp {
                             .flex()
                             .flex_col()
                             .gap(px(14.0))
-                            .on_mouse_down(gpui::MouseButton::Left, {
-                                let entity = entity.clone();
-                                move |_, _, cx| {
-                                    entity.update(cx, |this, cx| {
-                                        if this.open_select_id.is_some() {
-                                            this.open_select_id = None;
-                                            cx.notify();
-                                        }
-                                    });
-                                }
-                            })
                             .child(
                                 div()
                                     .flex()
@@ -2909,6 +2940,14 @@ impl Render for TeldriveApp {
                                                         cx.notify();
                                                     });
                                                 }
+                                            })
+                                            .on_close({
+                                                let entity = entity.clone();
+                                                move |_, cx| {
+                                                    entity.update(cx, |this, cx| {
+                                                        this.close_select("select-share-perm", cx);
+                                                    });
+                                                }
                                             }),
                                         ),
                                     )
@@ -2943,6 +2982,14 @@ impl Render for TeldriveApp {
                                                         this.share_expiry_days = days;
                                                         this.open_select_id = None;
                                                         cx.notify();
+                                                    });
+                                                }
+                                            })
+                                            .on_close({
+                                                let entity = entity.clone();
+                                                move |_, cx| {
+                                                    entity.update(cx, |this, cx| {
+                                                        this.close_select("select-share-exp", cx);
                                                     });
                                                 }
                                             }),
@@ -3153,6 +3200,17 @@ impl Render for TeldriveApp {
                                                                         };
                                                                     this.open_select_id = None;
                                                                     cx.notify();
+                                                                });
+                                                            }
+                                                        })
+                                                        .on_close({
+                                                            let entity = entity.clone();
+                                                            move |_, cx| {
+                                                                entity.update(cx, |this, cx| {
+                                                                    this.close_select(
+                                                                        "select-share-grant-perm",
+                                                                        cx,
+                                                                    );
                                                                 });
                                                             }
                                                         }),
@@ -4896,7 +4954,7 @@ impl Render for TeldriveApp {
 
                 let entity_tpl_open = entity.clone();
                 let entity_tpl_sel = entity.clone();
-                let entity_bg_click = entity.clone();
+                let entity_tpl_close = entity.clone();
                 let entity_priority = entity.clone();
                 let entity_attempts = entity.clone();
                 let entity_paused = entity.clone();
@@ -4956,6 +5014,11 @@ impl Render for TeldriveApp {
                                 cx.notify();
                             });
                         }
+                    })
+                    .on_close(move |_, cx| {
+                        entity_tpl_close.update(cx, |this, cx| {
+                            this.close_select("pj-template-select", cx);
+                        });
                     });
 
                 let selected_tpl_desc = selected_tpl_idx
@@ -5022,14 +5085,6 @@ impl Render for TeldriveApp {
                         .w_full()
                         .max_h(px(540.0))
                         .overflow_y_scroll()
-                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                            entity_bg_click.update(cx, |this, cx| {
-                                if this.open_select_id.is_some() {
-                                    this.open_select_id = None;
-                                    cx.notify();
-                                }
-                            });
-                        })
                         .child(
                             div()
                                 .w_full()
@@ -5434,39 +5489,6 @@ impl Render for TeldriveApp {
         let toaster_el = self.build_toaster(is_dark);
         let preview_overlay = preview::render_preview_overlay(self, window, cx);
 
-        let any_popover_open = self.sort_menu_open
-            || self.upload_menu_open
-            || self.account_menu_open
-            || self.tasks_status_menu_open
-            || self.tasks_queues_menu_open
-            || self.search_filters_open;
-
-        // Transparent click-outside backdrop at priority 20 (right below popovers at 25..30)
-        // so clicking anywhere outside any open dropdown immediately dismisses it.
-        let popover_dismiss_backdrop = any_popover_open.then(|| {
-            let entity = entity.clone();
-            gpui::deferred(
-                div()
-                    .id("popover-outside-dismiss")
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                        entity.update(cx, |this, cx| {
-                            this.sort_menu_open = false;
-                            this.upload_menu_open = false;
-                            this.account_menu_open = false;
-                            this.tasks_status_menu_open = false;
-                            this.tasks_queues_menu_open = false;
-                            this.search_filters_open = false;
-                            cx.notify();
-                        });
-                    }),
-            )
-            .with_priority(20)
-        });
 
         div()
             .track_focus(&self.focus_handle)
@@ -5478,14 +5500,9 @@ impl Render for TeldriveApp {
             .flex()
             .flex_row()
             .on_action(cx.listener(Self::on_focus_search))
-            .on_action(cx.listener(Self::on_close_overlay))
             .on_action(cx.listener(Self::on_navigate_up))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if preview::handle_preview_key_down(this, event, window, cx) {
-                    return;
-                }
-                if event.keystroke.key == "escape" {
-                    this.on_close_overlay(&CloseOverlay, window, cx);
                     return;
                 }
                 // File-browser shortcuts (only when no modal is open and no text input is focused)
@@ -5583,7 +5600,6 @@ impl Render for TeldriveApp {
                     .when_some(selection_toolbar, |d, bar| d.child(bar))
                     .when_some(clipboard_bar, |d, bar| d.child(bar)),
             )
-            .when_some(popover_dismiss_backdrop, |d, b| d.child(b))
             .when_some(mobile_drawer, |d, m| d.child(m))
             .when_some(modal_el, |d, m| d.child(m))
             .when_some(preview_overlay, |d, p| d.child(p))
@@ -5656,7 +5672,6 @@ fn main() {
 
             cx.bind_keys([
                 KeyBinding::new("ctrl-k", FocusSearch, None),
-                KeyBinding::new("escape", CloseOverlay, None),
                 KeyBinding::new("alt-up", NavigateUp, None),
             ]);
 

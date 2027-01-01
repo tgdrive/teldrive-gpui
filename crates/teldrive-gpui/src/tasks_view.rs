@@ -223,15 +223,17 @@ pub fn render_tasks(
                 .items_center()
                 .justify_between()
                 .gap(px(8.0))
-                .on_click({
-                    let entity = entity.clone();
-                    move |_, _, cx| {
-                        entity.update(cx, |this, cx| {
-                            this.tasks_status_menu_open = !this.tasks_status_menu_open;
-                            this.tasks_queues_menu_open = false;
-                            cx.notify();
-                        });
-                    }
+                .when(!app.tasks_status_menu_open, |d| {
+                    d.on_click({
+                        let entity = entity.clone();
+                        move |_, _, cx| {
+                            entity.update(cx, |this, cx| {
+                                this.tasks_status_menu_open = true;
+                                this.tasks_queues_menu_open = false;
+                                cx.notify();
+                            });
+                        }
+                    })
                 })
                 .child(
                     div()
@@ -322,7 +324,20 @@ pub fn render_tasks(
                         .absolute()
                         .top(px(40.0))
                         .right(px(0.0))
-                        .child(PopoverCard::new().p(px(6.0)).child(list)),
+                        .child(
+                            PopoverCard::new()
+                                .p(px(6.0))
+                                .on_close({
+                                    let entity = entity.clone();
+                                    move |_, cx| {
+                                        entity.update(cx, |this, cx| {
+                                            this.tasks_status_menu_open = false;
+                                            cx.notify();
+                                        });
+                                    }
+                                })
+                                .child(list),
+                        ),
                 )
                 .with_priority(25),
             )
@@ -338,15 +353,17 @@ pub fn render_tasks(
                 .with_size(HeroSize::Sm)
                 .child(icon_svg(icons::FUNNEL, 14.0, c.foreground))
                 .child("Queues")
-                .on_click({
-                    let entity = entity.clone();
-                    move |_, _, cx| {
-                        entity.update(cx, |this, cx| {
-                            this.tasks_queues_menu_open = !this.tasks_queues_menu_open;
-                            this.tasks_status_menu_open = false;
-                            cx.notify();
-                        });
-                    }
+                .when(!app.tasks_queues_menu_open, |b| {
+                    b.on_click({
+                        let entity = entity.clone();
+                        move |_, _, cx| {
+                            entity.update(cx, |this, cx| {
+                                this.tasks_queues_menu_open = true;
+                                this.tasks_status_menu_open = false;
+                                cx.notify();
+                            });
+                        }
+                    })
                 }),
         )
         .when(app.tasks_queues_menu_open, |el| {
@@ -505,7 +522,20 @@ pub fn render_tasks(
                         .absolute()
                         .top(px(40.0))
                         .right(px(0.0))
-                        .child(PopoverCard::new().p(px(0.0)).child(body)),
+                        .child(
+                            PopoverCard::new()
+                                .p(px(0.0))
+                                .on_close({
+                                    let entity = entity.clone();
+                                    move |_, cx| {
+                                        entity.update(cx, |this, cx| {
+                                            this.tasks_queues_menu_open = false;
+                                            cx.notify();
+                                        });
+                                    }
+                                })
+                                .child(body),
+                        ),
                 )
                 .with_priority(25),
             )

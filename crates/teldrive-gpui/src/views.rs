@@ -926,7 +926,19 @@ fn render_file_browser_card(
             ("Modified", FileSort::UpdatedAt),
             ("Size", FileSort::Size),
         ];
-        let mut menu = PopoverCard::new().w(px(140.0)).p(px(4.0)).gap(px(2.0));
+        let mut menu = PopoverCard::new()
+            .w(px(140.0))
+            .p(px(4.0))
+            .gap(px(2.0))
+            .on_close({
+                let entity = entity.clone();
+                move |_, cx| {
+                    entity.update(cx, |this, cx| {
+                        this.sort_menu_open = false;
+                        cx.notify();
+                    });
+                }
+            });
         for (label, sort_val) in sort_options {
             let active = search.sort == sort_val;
             menu = menu.child(
@@ -974,7 +986,19 @@ fn render_file_browser_card(
             ("upload-folder", icons::FOLDER, "Upload folder"),
             ("upload-bg", icons::LAYERS, "Background upload"),
         ];
-        let mut menu = PopoverCard::new().w(px(184.0)).p(px(4.0)).gap(px(2.0));
+        let mut menu = PopoverCard::new()
+            .w(px(184.0))
+            .p(px(4.0))
+            .gap(px(2.0))
+            .on_close({
+                let entity = entity.clone();
+                move |_, cx| {
+                    entity.update(cx, |this, cx| {
+                        this.upload_menu_open = false;
+                        cx.notify();
+                    });
+                }
+            });
         for (id, icon_path, label) in entries {
             menu = menu.child(
                 div()
@@ -1178,15 +1202,17 @@ fn render_file_browser_card(
                                 .text_color(c.foreground)
                                 .cursor_pointer()
                                 .hover(move |s| s.opacity(0.88))
-                                .on_click({
-                                    let entity = entity.clone();
-                                    move |_, _, cx| {
-                                        entity.update(cx, |this, cx| {
-                                            this.sort_menu_open = !this.sort_menu_open;
-                                            this.upload_menu_open = false;
-                                            cx.notify();
-                                        });
-                                    }
+                                .when(!app.sort_menu_open, |d| {
+                                    d.on_click({
+                                        let entity = entity.clone();
+                                        move |_, _, cx| {
+                                            entity.update(cx, |this, cx| {
+                                                this.sort_menu_open = true;
+                                                this.upload_menu_open = false;
+                                                cx.notify();
+                                            });
+                                        }
+                                    })
                                 })
                                 .child(sort_label)
                                 .child(icon_svg(icons::CHEVRON_DOWN, 12.0, c.muted)),
@@ -1256,15 +1282,17 @@ fn render_file_browser_card(
                                     .justify_center()
                                     .cursor_pointer()
                                     .hover(|s| s.opacity(0.9))
-                                    .on_click({
-                                        let entity = entity.clone();
-                                        move |_, _, cx| {
-                                            entity.update(cx, |this, cx| {
-                                                this.upload_menu_open = !this.upload_menu_open;
-                                                this.sort_menu_open = false;
-                                                cx.notify();
-                                            });
-                                        }
+                                    .when(!app.upload_menu_open, |d| {
+                                        d.on_click({
+                                            let entity = entity.clone();
+                                            move |_, _, cx| {
+                                                entity.update(cx, |this, cx| {
+                                                    this.upload_menu_open = true;
+                                                    this.sort_menu_open = false;
+                                                    cx.notify();
+                                                });
+                                            }
+                                        })
                                     })
                                     .child(icon_svg(
                                         icons::ARROW_UP_FROM_LINE,
@@ -1979,7 +2007,21 @@ fn render_search(
         + usize::from(params.encrypted.is_some());
 
     let filters_popover = app.search_filters_open.then(|| {
-        let mut pop = PopoverCard::new().w(px(300.0)).p(px(14.0)).gap(px(12.0));
+        let mut pop = PopoverCard::new()
+            .w(px(300.0))
+            .p(px(14.0))
+            .gap(px(12.0))
+            .on_close({
+                let entity = entity.clone();
+                move |_, cx| {
+                    entity.update(cx, |this, cx| {
+                        if this.open_select_id.is_none() {
+                            this.search_filters_open = false;
+                            cx.notify();
+                        }
+                    });
+                }
+            });
 
         let open_sel = app.open_select_id;
 
@@ -2020,6 +2062,14 @@ fn render_search(
                     });
                 }
             }
+        })
+        .on_close({
+            let entity = entity.clone();
+            move |_, cx| {
+                entity.update(cx, |this, cx| {
+                    this.close_select("select-sf-kind", cx);
+                });
+            }
         });
 
         // Encryption filter
@@ -2058,6 +2108,14 @@ fn render_search(
                         this.navigate(TeldriveRoute::Search(next.clone()), true, cx);
                     });
                 }
+            }
+        })
+        .on_close({
+            let entity = entity.clone();
+            move |_, cx| {
+                entity.update(cx, |this, cx| {
+                    this.close_select("select-sf-enc", cx);
+                });
             }
         });
 
@@ -2101,6 +2159,14 @@ fn render_search(
                         this.navigate(TeldriveRoute::Search(next.clone()), true, cx);
                     });
                 }
+            }
+        })
+        .on_close({
+            let entity = entity.clone();
+            move |_, cx| {
+                entity.update(cx, |this, cx| {
+                    this.close_select("select-sf-cat", cx);
+                });
             }
         });
 
@@ -2277,14 +2343,16 @@ fn render_search(
                                 })
                                 .secondary()
                                 .with_size(HeroSize::Sm)
-                                .on_click({
-                                    let entity = entity.clone();
-                                    move |_, _, cx| {
-                                        entity.update(cx, |this, cx| {
-                                            this.search_filters_open = !this.search_filters_open;
-                                            cx.notify();
-                                        });
-                                    }
+                                .when(!app.search_filters_open, |b| {
+                                    b.on_click({
+                                        let entity = entity.clone();
+                                        move |_, _, cx| {
+                                            entity.update(cx, |this, cx| {
+                                                this.search_filters_open = true;
+                                                cx.notify();
+                                            });
+                                        }
+                                    })
                                 }),
                         )
                         .when_some(filters_popover, |d, pop| d.child(pop)),
