@@ -93,8 +93,7 @@ pub fn request_thumbnail(
     let sem = fetch_semaphore().clone();
 
     cx.spawn(async move |this, cx| {
-        let decoded: Option<Arc<RenderImage>> = cx
-            .background_executor()
+        let decoded: Option<Arc<RenderImage>> = gpui_tanstack::tokio_runtime()
             .spawn(async move {
                 let cache_dir = prefs::thumbnail_cache_dir();
                 let disk_path = cache_dir.join(format!("{file_id}_{generation}_{w}.img"));
@@ -126,10 +125,17 @@ pub fn request_thumbnail(
                     }
                 }?;
 
-                let dyn_img = image::load_from_memory(&bytes).ok()?;
-                Some(dynamic_to_gpui_render_image(&dyn_img))
+                tokio::task::spawn_blocking(move || {
+                    let dyn_img = image::load_from_memory(&bytes).ok()?;
+                    Some(dynamic_to_gpui_render_image(&dyn_img))
+                })
+                .await
+                .ok()
+                .flatten()
             })
-            .await;
+            .await
+            .ok()
+            .flatten();
 
         let _ = this.update(cx, |app, cx| {
             let mut cache = app.thumb_cache.borrow_mut();

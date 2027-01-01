@@ -214,6 +214,8 @@ pub struct TeldriveApp {
     pub public_share_input: Entity<InputState>,
     pub public_share_password_input: Entity<InputState>,
     pub public_share_loaded: Option<teldrive_api::types::PublicShare>,
+    pub public_share_token: Option<String>,
+    pub public_share_password: Option<String>,
     pub public_share_loading: bool,
     pub public_share_error: Option<String>,
 }
@@ -506,6 +508,8 @@ impl TeldriveApp {
             public_share_input,
             public_share_password_input,
             public_share_loaded: None,
+            public_share_token: None,
+            public_share_password: None,
             public_share_loading: false,
             public_share_error: None,
         };
@@ -1321,12 +1325,18 @@ impl TeldriveApp {
     }
 
     pub fn open_share_modal(&mut self, id: String, name: String, cx: &mut Context<Self>) {
+        self.share_created_url = None;
         self.active_modal = Some(ActiveModal::Share { id, name });
         cx.notify();
     }
 
     pub fn close_modal(&mut self, cx: &mut Context<Self>) {
         self.active_modal = None;
+        self.share_created_url = None;
+        self.public_share_loaded = None;
+        self.public_share_token = None;
+        self.public_share_password = None;
+        self.public_share_error = None;
         cx.notify();
     }
 
@@ -1338,7 +1348,8 @@ impl TeldriveApp {
 
     pub fn on_close_overlay(&mut self, _: &CloseOverlay, _: &mut Window, cx: &mut Context<Self>) {
         if self.active_modal.is_some() {
-            self.active_modal = None;
+            self.close_modal(cx);
+            return;
         } else if self.mobile_sidebar_open
             || self.sort_menu_open
             || self.upload_menu_open
@@ -2255,16 +2266,22 @@ impl Render for TeldriveApp {
                                 default_hover_bg,
                                 move |_, _, cx| {
                                     entity_links.update(cx, |this, cx| {
-                                        let base = this.api.base_url().trim_end_matches('/').to_string();
                                         let links: Vec<String> = ids_links
                                             .iter()
-                                            .filter(|id| {
-                                                this.selected_files_meta
-                                                    .get(*id)
+                                            .filter_map(|id| {
+                                                let meta = this.selected_files_meta.get(id);
+                                                let is_file = meta
                                                     .map(|(_, k)| *k == teldrive_api::types::FileKind::File)
-                                                    .unwrap_or(true)
+                                                    .unwrap_or(true);
+                                                if !is_file {
+                                                    return None;
+                                                }
+                                                let uuid = uuid::Uuid::parse_str(id).ok()?;
+                                                let name = meta
+                                                    .map(|(n, _)| n.as_str())
+                                                    .unwrap_or("file");
+                                                Some(this.api.file_download_url(uuid, name))
                                             })
-                                            .map(|id| format!("{base}/v1/files/{id}/download"))
                                             .collect();
                                         let n = links.len();
                                         if n > 0 {
@@ -2548,17 +2565,12 @@ impl Render for TeldriveApp {
                     self.query_client
                         .update(cx, |qc, cx| queries::ensure_file_shares(qc, api, fid, cx))
                 });
-                let existing_share = shares_snap
+                let existing_shares: Vec<teldrive_api::types::ShareSummary> = shares_snap
                     .as_ref()
                     .and_then(|s| s.data.as_ref())
-                    .and_then(|list| list.items.first().cloned());
-                let active_url = existing_share
-                    .as_ref()
-                    .and_then(|s| {
-                        let base = self.api.base_url().trim_end_matches('/');
-                        Some(format!("{base}/share/{}", s.id))
-                    })
-                    .or_else(|| self.share_created_url.clone());
+                    .map(|list| list.items.clone())
+                    .unwrap_or_default();
+                let active_url = self.share_created_url.clone();
 
                 Modal::new(format!("Share \"{name}\""))
                     .description("Manage public link access, password protection, and revocation.")
@@ -2633,7 +2645,6 @@ impl Render for TeldriveApp {
                                     }),
                             )
                             .when_some(active_url.clone(), |d, url| {
-                                let existing_id = existing_share.as_ref().map(|s| s.id);
                                 d.child(
                                     div()
                                         .p(px(10.0))
@@ -2642,43 +2653,96 @@ impl Render for TeldriveApp {
                                         .border_1()
                                         .border_color(c.border)
                                         .flex()
-                                        .flex_row()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap(px(8.0))
+                                        .flex_col()
+                                        .gap(px(4.0))
                                         .child(
                                             div()
-                                                .flex_1()
-                                                .min_w_0()
+                                                .text_size(px(11.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(c.success)
+                                                .child("New share link (copied — shown once)"),
+                                        )
+                                        .child(
+                                            div()
                                                 .text_size(px(12.0))
                                                 .text_color(c.foreground)
                                                 .truncate()
                                                 .child(url),
-                                        )
-                                        .when_some(existing_id, |row, share_id| {
-                                            let entity_rev = entity.clone();
-                                            row.child(
-                                                Button::new("modal-share-revoke")
-                                                    .label("Revoke")
-                                                    .danger_soft()
-                                                    .with_size(HeroSize::Sm)
-                                                    .on_click(move |_, _, cx| {
-                                                        entity_rev.update(cx, |this, cx| {
-                                                            if !this.demo_mode {
-                                                                let api = this.api.clone();
-                                                                this.query_client.update(cx, |qc, cx| {
-                                                                    queries::mutate_revoke_share(
-                                                                        qc, api, share_id, cx,
-                                                                    );
-                                                                });
-                                                            }
-                                                            this.share_created_url = None;
-                                                            this.set_toast("Share link revoked", cx);
-                                                        });
-                                                    }),
-                                            )
-                                        }),
+                                        ),
                                 )
+                            })
+                            .when(!existing_shares.is_empty(), |d| {
+                                let mut rows = div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(6.0))
+                                    .max_h(px(140.0))
+                                    .overflow_hidden();
+                                for (sidx, s) in existing_shares.iter().enumerate() {
+                                    let share_id = s.id;
+                                    let perm_lbl = if s.permission == SharePermission::Edit {
+                                        "Edit"
+                                    } else {
+                                        "Read"
+                                    };
+                                    let pw_lbl = if s.password_protected {
+                                        " · Password"
+                                    } else {
+                                        ""
+                                    };
+                                    let dl_lbl = format!(
+                                        "{} download{}",
+                                        s.download_count,
+                                        if s.download_count == 1 { "" } else { "s" }
+                                    );
+                                    let entity_rev = entity.clone();
+                                    rows = rows.child(
+                                        div()
+                                            .px(px(10.0))
+                                            .py(px(6.0))
+                                            .rounded(px(8.0))
+                                            .bg(c.surface_secondary)
+                                            .border_1()
+                                            .border_color(c.border)
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(px(8.0))
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .text_size(px(12.0))
+                                                    .text_color(c.foreground)
+                                                    .truncate()
+                                                    .child(format!("{perm_lbl}{pw_lbl} · {dl_lbl}")),
+                                            )
+                                            .child(
+                                                Button::new(SharedString::from(format!(
+                                                    "modal-share-revoke-{sidx}"
+                                                )))
+                                                .label("Revoke")
+                                                .danger_soft()
+                                                .with_size(HeroSize::Sm)
+                                                .on_click(move |_, _, cx| {
+                                                    entity_rev.update(cx, |this, cx| {
+                                                        if !this.demo_mode {
+                                                            let api = this.api.clone();
+                                                            this.query_client.update(cx, |qc, cx| {
+                                                                queries::mutate_revoke_share(
+                                                                    qc, api, share_id, cx,
+                                                                );
+                                                            });
+                                                        }
+                                                        this.share_created_url = None;
+                                                        this.set_toast("Share link revoked", cx);
+                                                    });
+                                                }),
+                                            ),
+                                    );
+                                }
+                                d.child(rows)
                             })
                             .when_some(file_uuid, |d, fid| {
                                 let grants_api = self.api.clone();
@@ -2779,14 +2843,20 @@ impl Render for TeldriveApp {
                                                                     let api = this.api.clone();
                                                                     let q = raw.clone();
                                                                     cx.spawn(async move |this, cx| {
-                                                                        let found = queries::search_users_direct(
-                                                                            api.clone(),
-                                                                            q.clone(),
-                                                                        )
-                                                                        .await;
+                                                                        let api_req = api.clone();
+                                                                        let q_req = q.clone();
+                                                                        let found = gpui_tanstack::tokio_runtime()
+                                                                            .spawn(async move {
+                                                                                queries::search_users_direct(
+                                                                                    api_req,
+                                                                                    q_req,
+                                                                                )
+                                                                                .await
+                                                                            })
+                                                                            .await;
                                                                         let _ = this.update(cx, |app, cx| {
                                                                             match found {
-                                                                                Ok(users) => {
+                                                                                Ok(Ok(users)) => {
                                                                                     if let Some(u) = users.first() {
                                                                                         let uid = u.user_id;
                                                                                         let label = u
@@ -2810,9 +2880,15 @@ impl Render for TeldriveApp {
                                                                                         );
                                                                                     }
                                                                                 }
-                                                                                Err(e) => {
+                                                                                Ok(Err(e)) => {
                                                                                     app.set_toast(
                                                                                         format!("User lookup failed: {}", e.message),
+                                                                                        cx,
+                                                                                    );
+                                                                                }
+                                                                                Err(e) => {
+                                                                                    app.set_toast(
+                                                                                        format!("User lookup failed: {e}"),
                                                                                         cx,
                                                                                     );
                                                                                 }
@@ -2924,13 +3000,12 @@ impl Render for TeldriveApp {
                                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                                                 url.clone(),
                                             ));
-                                            this.active_modal = None;
                                             this.set_toast("Share link copied to clipboard", cx);
                                         } else if let Some(fid) = file_uuid {
                                             if this.demo_mode {
                                                 let demo_url = format!(
                                                     "{}/share/{fid}",
-                                                    this.api.base_url().trim_end_matches('/')
+                                                    this.api.origin_url()
                                                 );
                                                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                                                     demo_url.clone(),
@@ -2939,6 +3014,9 @@ impl Render for TeldriveApp {
                                                 this.set_toast("Share link created & copied", cx);
                                             } else {
                                                 let api = this.api.clone();
+                                                let perm = this.share_permission;
+                                                let expiry_days = (this.share_expiry_days > 0)
+                                                    .then_some(this.share_expiry_days as u32);
                                                 let password = if this.share_password_enabled {
                                                     let pw = this
                                                         .share_password_input
@@ -2950,19 +3028,69 @@ impl Render for TeldriveApp {
                                                 } else {
                                                     None
                                                 };
-                                                this.query_client.update(cx, |qc, cx| {
-                                                    queries::mutate_create_share(
-                                                        qc,
-                                                        api,
-                                                        fid,
-                                                        this.share_permission,
-                                                        password,
-                                                        (this.share_expiry_days > 0)
-                                                            .then_some(this.share_expiry_days as u32),
-                                                        cx,
-                                                    );
-                                                });
                                                 this.set_toast("Creating share link…", cx);
+                                                cx.spawn(async move |this, cx| {
+                                                    let res = gpui_tanstack::tokio_runtime()
+                                                        .spawn(async move {
+                                                            queries::create_share_direct(
+                                                                api,
+                                                                fid,
+                                                                perm,
+                                                                password,
+                                                                expiry_days,
+                                                            )
+                                                            .await
+                                                        })
+                                                        .await;
+                                                    let _ = this.update(cx, |app, cx| match res {
+                                                        Ok(Ok(created)) => {
+                                                            let raw_url = created.public_url.trim();
+                                                            let full_url = if raw_url.starts_with("http://")
+                                                                || raw_url.starts_with("https://")
+                                                            {
+                                                                raw_url.to_string()
+                                                            } else {
+                                                                format!(
+                                                                    "{}/{}",
+                                                                    app.api.origin_url(),
+                                                                    raw_url.trim_start_matches('/')
+                                                                )
+                                                            };
+                                                            cx.write_to_clipboard(
+                                                                gpui::ClipboardItem::new_string(
+                                                                    full_url.clone(),
+                                                                ),
+                                                            );
+                                                            app.share_created_url = Some(full_url);
+                                                            app.query_client.update(cx, |qc, cx| {
+                                                                qc.invalidate_prefix(&["file-shares"], cx);
+                                                                qc.invalidate_prefix(&["shared"], cx);
+                                                            });
+                                                            app.set_toast(
+                                                                "Share link created & copied to clipboard",
+                                                                cx,
+                                                            );
+                                                        }
+                                                        Ok(Err(e)) => {
+                                                            app.set_toast(
+                                                                format!(
+                                                                    "Failed to create share link: {}",
+                                                                    e.message
+                                                                ),
+                                                                cx,
+                                                            );
+                                                        }
+                                                        Err(e) => {
+                                                            app.set_toast(
+                                                                format!(
+                                                                    "Failed to create share link: {e}"
+                                                                ),
+                                                                cx,
+                                                            );
+                                                        }
+                                                    });
+                                                })
+                                                .detach();
                                             }
                                         }
                                     });
@@ -3460,17 +3588,68 @@ impl Render for TeldriveApp {
                                                             let fname_c = fname.clone();
                                                             let size_c = file_entry.size;
                                                             entity_dl.update(cx, |this, cx| {
-                                                                transfers::start_download(
-                                                                    this,
-                                                                    fid,
-                                                                    fname_c.clone(),
-                                                                    size_c,
-                                                                    cx,
-                                                                );
+                                                                if let Some(tok) =
+                                                                    this.public_share_token.clone()
+                                                                {
+                                                                    let pw = this
+                                                                        .public_share_password
+                                                                        .clone();
+                                                                    transfers::start_public_share_download(
+                                                                        this,
+                                                                        tok,
+                                                                        None,
+                                                                        fname_c.clone(),
+                                                                        pw,
+                                                                        size_c,
+                                                                        cx,
+                                                                    );
+                                                                } else {
+                                                                    transfers::start_download(
+                                                                        this,
+                                                                        fid,
+                                                                        fname_c.clone(),
+                                                                        size_c,
+                                                                        cx,
+                                                                    );
+                                                                }
                                                                 this.active_modal = None;
                                                             });
                                                         }),
                                                 )
+                                                .when(!share.password_protected, |row| {
+                                                    let entity_cp = entity.clone();
+                                                    let fname_cp = share.file.name.clone();
+                                                    row.child(
+                                                        Button::new("public-share-copy-link")
+                                                            .label("Copy direct link")
+                                                            .secondary()
+                                                            .with_size(HeroSize::Sm)
+                                                            .on_click(move |_, _, cx| {
+                                                                let fname_cp = fname_cp.clone();
+                                                                entity_cp.update(cx, |this, cx| {
+                                                                    if let Some(ref tok) =
+                                                                        this.public_share_token
+                                                                    {
+                                                                        let url = format!(
+                                                                            "{}?download=1",
+                                                                            this.api.public_share_content_url(
+                                                                                tok,
+                                                                                None,
+                                                                                &fname_cp,
+                                                                            )
+                                                                        );
+                                                                        cx.write_to_clipboard(
+                                                                            gpui::ClipboardItem::new_string(url),
+                                                                        );
+                                                                        this.set_toast(
+                                                                            "Direct download link copied",
+                                                                            cx,
+                                                                        );
+                                                                    }
+                                                                });
+                                                            }),
+                                                    )
+                                                })
                                                 .when_some(
                                                     preview::classify_file(
                                                         &share.file.name,
@@ -3561,17 +3740,32 @@ impl Render for TeldriveApp {
                                         this.public_share_loading = true;
                                         this.public_share_error = None;
                                         this.public_share_loaded = None;
+                                        this.public_share_token = None;
+                                        this.public_share_password = None;
                                         cx.notify();
+                                        let tok_save = token.clone();
+                                        let pw_save = pw.clone();
                                         cx.spawn(async move |this, cx| {
-                                            let res = queries::fetch_public_share(api, token, pw).await;
+                                            let res = gpui_tanstack::tokio_runtime()
+                                                .spawn(async move {
+                                                    queries::fetch_public_share(api, token, pw)
+                                                        .await
+                                                })
+                                                .await;
                                             let _ = this.update(cx, |app, cx| {
                                                 app.public_share_loading = false;
                                                 match res {
-                                                    Ok(share) => {
+                                                    Ok(Ok(share)) => {
+                                                        app.public_share_token = Some(tok_save);
+                                                        app.public_share_password = pw_save;
                                                         app.public_share_loaded = Some(share);
                                                     }
-                                                    Err(e) => {
+                                                    Ok(Err(e)) => {
                                                         app.public_share_error = Some(e.message);
+                                                    }
+                                                    Err(e) => {
+                                                        app.public_share_error =
+                                                            Some(e.to_string());
                                                     }
                                                 }
                                                 cx.notify();

@@ -536,28 +536,34 @@ pub fn ensure_search(
                     ListFilesSearch::from_str(q).ok()
                 };
                 let categories = p.category.map(|c| vec![c]);
-                api.client()
-                    .list_files(
-                        None,
-                        categories.as_ref(),
-                        None,
-                        p.encrypted,
-                        p.kind,
-                        NonZeroU32::new(100),
-                        Some(p.order),
-                        None,
-                        None,
-                        Some(FileListScope::Drive),
-                        search_val.as_ref(),
-                        None,
-                        Some(p.sort),
-                        Some(FileStatus::Active),
-                        None,
-                        None,
-                    )
-                    .await
-                    .map(|r| r.into_inner())
-                    .map_err(|e| api_err(ApiError::from_progenitor(e)))
+                api.call_with_refresh(|client| {
+                    let categories = categories.clone();
+                    let search_val = search_val.clone();
+                    async move {
+                        client
+                            .list_files(
+                                None,
+                                categories.as_ref(),
+                                None,
+                                p.encrypted,
+                                p.kind,
+                                NonZeroU32::new(100),
+                                Some(p.order),
+                                None,
+                                None,
+                                Some(FileListScope::Drive),
+                                search_val.as_ref(),
+                                None,
+                                Some(p.sort),
+                                Some(FileStatus::Active),
+                                None,
+                                None,
+                            )
+                            .await
+                    }
+                })
+                .await
+                .map_err(api_err)
             }
         },
         cx,
@@ -576,28 +582,30 @@ pub fn ensure_shared_folder(
         move || {
             let api = api.clone();
             async move {
-                api.client()
-                    .list_files(
-                        None,
-                        None,
-                        None,
-                        None,
-                        None,
-                        NonZeroU32::new(100),
-                        None,
-                        Some(&parent_id),
-                        None,
-                        Some(FileListScope::Folder),
-                        None,
-                        None,
-                        None,
-                        Some(FileStatus::Active),
-                        None,
-                        None,
-                    )
-                    .await
-                    .map(|r| r.into_inner())
-                    .map_err(|e| api_err(ApiError::from_progenitor(e)))
+                api.call_with_refresh(|client| async move {
+                    client
+                        .list_files(
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            NonZeroU32::new(100),
+                            None,
+                            Some(&parent_id),
+                            None,
+                            Some(FileListScope::Folder),
+                            None,
+                            None,
+                            None,
+                            Some(FileStatus::Active),
+                            None,
+                            None,
+                        )
+                        .await
+                })
+                .await
+                .map_err(api_err)
             }
         },
         cx,
@@ -615,11 +623,11 @@ pub fn ensure_admin_users(
         move || {
             let api = api.clone();
             async move {
-                api.client()
-                    .list_admin_users(None)
-                    .await
-                    .map(|r| r.into_inner())
-                    .map_err(|e| api_err(ApiError::from_progenitor(e)))
+                api.call_with_refresh(|client| async move {
+                    client.list_admin_users(None).await
+                })
+                .await
+                .map_err(api_err)
             }
         },
         cx,
@@ -638,11 +646,11 @@ pub fn ensure_file_shares(
         move || {
             let api = api.clone();
             async move {
-                api.client()
-                    .list_file_shares(&file_id, None, NonZeroU32::new(50))
-                    .await
-                    .map(|r| r.into_inner())
-                    .map_err(|e| api_err(ApiError::from_progenitor(e)))
+                api.call_with_refresh(|client| async move {
+                    client.list_file_shares(&file_id, None, NonZeroU32::new(50)).await
+                })
+                .await
+                .map_err(api_err)
             }
         },
         cx,
@@ -662,11 +670,11 @@ pub fn ensure_file_grants(
         move || {
             let api = api.clone();
             async move {
-                api.client()
-                    .list_file_access_grants(&file_id)
-                    .await
-                    .map(|r| r.into_inner())
-                    .map_err(|e| api_err(ApiError::from_progenitor(e)))
+                api.call_with_refresh(|client| async move {
+                    client.list_file_access_grants(&file_id).await
+                })
+                .await
+                .map_err(api_err)
             }
         },
         cx,
@@ -684,11 +692,9 @@ pub fn ensure_shared(
         move || {
             let api = api.clone();
             async move {
-                api.client()
-                    .list_shared()
+                api.call_with_refresh(|client| async move { client.list_shared().await })
                     .await
-                    .map(|r| r.into_inner())
-                    .map_err(|e| api_err(ApiError::from_progenitor(e)))
+                    .map_err(api_err)
             }
         },
         cx,
@@ -706,11 +712,9 @@ pub fn ensure_shared_with_me(
         move || {
             let api = api.clone();
             async move {
-                api.client()
-                    .list_shared_with_me()
+                api.call_with_refresh(|client| async move { client.list_shared_with_me().await })
                     .await
-                    .map(|r| r.into_inner())
-                    .map_err(|e| api_err(ApiError::from_progenitor(e)))
+                    .map_err(api_err)
             }
         },
         cx,
@@ -728,11 +732,9 @@ pub fn ensure_storage_stats(
         move || {
             let api = api.clone();
             async move {
-                api.client()
-                    .get_storage_stats()
+                api.call_with_refresh(|client| async move { client.get_storage_stats().await })
                     .await
-                    .map(|r| r.into_inner())
-                    .map_err(|e| api_err(ApiError::from_progenitor(e)))
+                    .map_err(api_err)
             }
         },
         cx,
@@ -751,11 +753,13 @@ pub fn ensure_jobs(
         move || {
             let api = api.clone();
             async move {
-                api.client()
-                    .list_jobs(None, NonZeroU32::new(50), None, Some(status), None)
-                    .await
-                    .map(|r| r.into_inner())
-                    .map_err(|e| api_err(ApiError::from_progenitor(e)))
+                api.call_with_refresh(|client| async move {
+                    client
+                        .list_jobs(None, NonZeroU32::new(50), None, Some(status), None)
+                        .await
+                })
+                .await
+                .map_err(api_err)
             }
         },
         cx,
@@ -773,11 +777,9 @@ pub fn ensure_job_stats(
         move || {
             let api = api.clone();
             async move {
-                api.client()
-                    .get_job_statistics()
+                api.call_with_refresh(|client| async move { client.get_job_statistics().await })
                     .await
-                    .map(|r| r.into_inner())
-                    .map_err(|e| api_err(ApiError::from_progenitor(e)))
+                    .map_err(api_err)
             }
         },
         cx,
@@ -795,11 +797,9 @@ pub fn ensure_job_queues(
         move || {
             let api = api.clone();
             async move {
-                api.client()
-                    .list_job_queues()
+                api.call_with_refresh(|client| async move { client.list_job_queues().await })
                     .await
-                    .map(|r| r.into_inner())
-                    .map_err(|e| api_err(ApiError::from_progenitor(e)))
+                    .map_err(api_err)
             }
         },
         cx,
@@ -821,11 +821,12 @@ pub fn ensure_job_detail(
             let api = api.clone();
             let id = id.clone();
             async move {
-                api.client()
-                    .get_job(&id)
-                    .await
-                    .map(|r| r.into_inner())
-                    .map_err(|e| api_err(ApiError::from_progenitor(e)))
+                api.call_with_refresh(|client| {
+                    let id = id.clone();
+                    async move { client.get_job(&id).await }
+                })
+                .await
+                .map_err(api_err)
             }
         },
         cx,
@@ -843,11 +844,11 @@ pub fn ensure_channels(
         move || {
             let api = api.clone();
             async move {
-                api.client()
-                    .list_channels(None, NonZeroU32::new(50))
-                    .await
-                    .map(|r| r.into_inner())
-                    .map_err(|e| api_err(ApiError::from_progenitor(e)))
+                api.call_with_refresh(|client| async move {
+                    client.list_channels(None, NonZeroU32::new(50)).await
+                })
+                .await
+                .map_err(api_err)
             }
         },
         cx,
@@ -865,11 +866,11 @@ pub fn ensure_bots(
         move || {
             let api = api.clone();
             async move {
-                api.client()
-                    .list_bots(None, NonZeroU32::new(50))
-                    .await
-                    .map(|r| r.into_inner())
-                    .map_err(|e| api_err(ApiError::from_progenitor(e)))
+                api.call_with_refresh(|client| async move {
+                    client.list_bots(None, NonZeroU32::new(50)).await
+                })
+                .await
+                .map_err(api_err)
             }
         },
         cx,
@@ -887,11 +888,11 @@ pub fn ensure_sessions(
         move || {
             let api = api.clone();
             async move {
-                api.client()
-                    .list_sessions(None, NonZeroU32::new(50))
-                    .await
-                    .map(|r| r.into_inner())
-                    .map_err(|e| api_err(ApiError::from_progenitor(e)))
+                api.call_with_refresh(|client| async move {
+                    client.list_sessions(None, NonZeroU32::new(50)).await
+                })
+                .await
+                .map_err(api_err)
             }
         },
         cx,
@@ -909,11 +910,11 @@ pub fn ensure_api_keys(
         move || {
             let api = api.clone();
             async move {
-                api.client()
-                    .list_api_keys(None, NonZeroU32::new(50))
-                    .await
-                    .map(|r| r.into_inner())
-                    .map_err(|e| api_err(ApiError::from_progenitor(e)))
+                api.call_with_refresh(|client| async move {
+                    client.list_api_keys(None, NonZeroU32::new(50)).await
+                })
+                .await
+                .map_err(api_err)
             }
         },
         cx,
@@ -931,11 +932,9 @@ pub fn ensure_periodic_jobs(
         move || {
             let api = api.clone();
             async move {
-                api.client()
-                    .list_periodic_jobs()
+                api.call_with_refresh(|client| async move { client.list_periodic_jobs().await })
                     .await
-                    .map(|r| r.into_inner())
-                    .map_err(|e| api_err(ApiError::from_progenitor(e)))
+                    .map_err(api_err)
             }
         },
         cx,
@@ -1031,11 +1030,12 @@ pub fn mutate_create_folder(
                 parent_id,
             };
             let key = Uuid::new_v4();
-            api.client()
-                .create_folder(&key, &req)
-                .await
-                .map(|r| r.into_inner())
-                .map_err(|e| api_err(ApiError::from_progenitor(e)))
+            api.call_with_refresh(|client| {
+                let req = req.clone();
+                async move { client.create_folder(&key, &req).await }
+            })
+            .await
+            .map_err(api_err)
         },
         |res, qc, cx| {
             if res.is_ok() {
@@ -1057,11 +1057,10 @@ pub fn mutate_trash_file(
     qc.run_mutation(
         "trash_file",
         async move {
-            api.client()
-                .trash_file(&file_id)
+            api.call_with_refresh(|client| async move { client.trash_file(&file_id).await })
                 .await
                 .map(|_| ())
-                .map_err(|e| api_err(ApiError::from_progenitor(e)))
+                .map_err(api_err)
         },
         |res, qc, cx| {
             if res.is_ok() {
@@ -1083,11 +1082,11 @@ pub fn mutate_restore_file(
         "restore_file",
         async move {
             let idem = Uuid::new_v4();
-            api.client()
-                .restore_file(&file_id, &idem)
-                .await
-                .map(|r| r.into_inner())
-                .map_err(|e| api_err(ApiError::from_progenitor(e)))
+            api.call_with_refresh(|client| async move {
+                client.restore_file(&file_id, &idem).await
+            })
+            .await
+            .map_err(api_err)
         },
         |res, qc, cx| {
             if res.is_ok() {
@@ -1114,12 +1113,19 @@ pub fn mutate_bookmark(
                 file_ids: vec![file_id],
             };
             let res = if add {
-                api.client().bookmark_files(&body).await
+                api.call_with_refresh(|client| {
+                    let body = body.clone();
+                    async move { client.bookmark_files(&body).await }
+                })
+                .await
             } else {
-                api.client().remove_file_bookmarks(&body).await
+                api.call_with_refresh(|client| {
+                    let body = body.clone();
+                    async move { client.remove_file_bookmarks(&body).await }
+                })
+                .await
             };
-            res.map(|_| ())
-                .map_err(|e| api_err(ApiError::from_progenitor(e)))
+            res.map(|_| ()).map_err(api_err)
         },
         |res, qc, cx| {
             if res.is_ok() {
@@ -1139,11 +1145,10 @@ pub fn mutate_clean_trash(
     qc.run_mutation(
         "clean_trash",
         async move {
-            api.client()
-                .clean_trash()
+            api.call_with_refresh(|client| async move { client.clean_trash().await })
                 .await
                 .map(|_| ())
-                .map_err(|e| api_err(ApiError::from_progenitor(e)))
+                .map_err(api_err)
         },
         |res, qc, cx| {
             if res.is_ok() {
@@ -1164,11 +1169,12 @@ pub fn mutate_retry_job(
     qc.run_mutation(
         "retry_job",
         async move {
-            api.client()
-                .retry_job(&job_id)
-                .await
-                .map(|r| r.into_inner())
-                .map_err(|e| api_err(ApiError::from_progenitor(e)))
+            api.call_with_refresh(|client| {
+                let job_id = job_id.clone();
+                async move { client.retry_job(&job_id).await }
+            })
+            .await
+            .map_err(api_err)
         },
         |res, qc, cx| {
             if res.is_ok() {
@@ -1189,11 +1195,12 @@ pub fn mutate_cancel_job(
     qc.run_mutation(
         "cancel_job",
         async move {
-            api.client()
-                .cancel_job(&job_id)
-                .await
-                .map(|r| r.into_inner())
-                .map_err(|e| api_err(ApiError::from_progenitor(e)))
+            api.call_with_refresh(|client| {
+                let job_id = job_id.clone();
+                async move { client.cancel_job(&job_id).await }
+            })
+            .await
+            .map_err(api_err)
         },
         |res, qc, cx| {
             if res.is_ok() {
@@ -1214,11 +1221,13 @@ pub fn mutate_delete_job(
     qc.run_mutation(
         "delete_job",
         async move {
-            api.client()
-                .delete_job(&job_id)
-                .await
-                .map(|_| ())
-                .map_err(|e| api_err(ApiError::from_progenitor(e)))
+            api.call_with_refresh(|client| {
+                let job_id = job_id.clone();
+                async move { client.delete_job(&job_id).await }
+            })
+            .await
+            .map(|_| ())
+            .map_err(api_err)
         },
         |res, qc, cx| {
             if res.is_ok() {
@@ -1239,11 +1248,9 @@ pub fn mutate_purge_jobs(
     qc.run_mutation(
         "purge_jobs",
         async move {
-            api.client()
-                .purge_jobs(status)
+            api.call_with_refresh(|client| async move { client.purge_jobs(status).await })
                 .await
-                .map(|r| r.into_inner())
-                .map_err(|e| api_err(ApiError::from_progenitor(e)))
+                .map_err(api_err)
         },
         |res, qc, cx| {
             if res.is_ok() {
@@ -1266,12 +1273,19 @@ pub fn mutate_toggle_queue_pause(
         "toggle_queue_pause",
         async move {
             let res = if pause {
-                api.client().pause_job_queue(&queue_name).await
+                api.call_with_refresh(|client| {
+                    let queue_name = queue_name.clone();
+                    async move { client.pause_job_queue(&queue_name).await }
+                })
+                .await
             } else {
-                api.client().resume_job_queue(&queue_name).await
+                api.call_with_refresh(|client| {
+                    let queue_name = queue_name.clone();
+                    async move { client.resume_job_queue(&queue_name).await }
+                })
+                .await
             };
-            res.map(|_| ())
-                .map_err(|e| api_err(ApiError::from_progenitor(e)))
+            res.map(|_| ()).map_err(api_err)
         },
         |res, qc, cx| {
             if res.is_ok() {
@@ -1299,11 +1313,12 @@ pub fn mutate_rename_file(
                 name: Some(parsed),
                 mod_time: None,
             };
-            api.client()
-                .update_file(&file_id, None, &body)
-                .await
-                .map(|r| r.into_inner())
-                .map_err(|e| api_err(ApiError::from_progenitor(e)))
+            api.call_with_refresh(|client| {
+                let body = body.clone();
+                async move { client.update_file(&file_id, None, &body).await }
+            })
+            .await
+            .map_err(api_err)
         },
         |res, qc, cx| {
             if res.is_ok() {
@@ -1327,11 +1342,13 @@ pub fn mutate_bulk_trash_files(
         async move {
             let idem = Uuid::new_v4();
             let body = FileBulkTrashRequest { file_ids };
-            api.client()
-                .bulk_trash_files(&idem, &body)
-                .await
-                .map(|_| ())
-                .map_err(|e| api_err(ApiError::from_progenitor(e)))
+            api.call_with_refresh(|client| {
+                let body = body.clone();
+                async move { client.bulk_trash_files(&idem, &body).await }
+            })
+            .await
+            .map(|_| ())
+            .map_err(api_err)
         },
         |res, qc, cx| {
             if res.is_ok() {
@@ -1353,11 +1370,10 @@ pub fn mutate_purge_file(
     qc.run_mutation(
         "purge_file",
         async move {
-            api.client()
-                .purge_file(&file_id)
+            api.call_with_refresh(|client| async move { client.purge_file(&file_id).await })
                 .await
                 .map(|_| ())
-                .map_err(|e| api_err(ApiError::from_progenitor(e)))
+                .map_err(api_err)
         },
         |res, qc, cx| {
             if res.is_ok() {
@@ -1381,12 +1397,19 @@ pub fn mutate_bookmark_many(
         async move {
             let body = BookmarkFilesRequest { file_ids };
             let res = if add {
-                api.client().bookmark_files(&body).await
+                api.call_with_refresh(|client| {
+                    let body = body.clone();
+                    async move { client.bookmark_files(&body).await }
+                })
+                .await
             } else {
-                api.client().remove_file_bookmarks(&body).await
+                api.call_with_refresh(|client| {
+                    let body = body.clone();
+                    async move { client.remove_file_bookmarks(&body).await }
+                })
+                .await
             };
-            res.map(|_| ())
-                .map_err(|e| api_err(ApiError::from_progenitor(e)))
+            res.map(|_| ()).map_err(api_err)
         },
         |res, qc, cx| {
             if res.is_ok() {
@@ -1414,11 +1437,13 @@ pub fn mutate_bulk_move_files(
                 file_ids,
                 parent_id,
             };
-            api.client()
-                .bulk_move_files(&idem, &body)
-                .await
-                .map(|_| ())
-                .map_err(|e| api_err(ApiError::from_progenitor(e)))
+            api.call_with_refresh(|client| {
+                let body = body.clone();
+                async move { client.bulk_move_files(&idem, &body).await }
+            })
+            .await
+            .map(|_| ())
+            .map_err(api_err)
         },
         |res, qc, cx| {
             if res.is_ok() {
@@ -1447,60 +1472,18 @@ pub fn mutate_copy_files(
                     name: None,
                     parent_id,
                 };
-                api.client()
-                    .copy_file(&fid, &idem, &body)
-                    .await
-                    .map_err(|e| api_err(ApiError::from_progenitor(e)))?;
+                api.call_with_refresh(|client| {
+                    let body = body.clone();
+                    async move { client.copy_file(&fid, &idem, &body).await }
+                })
+                .await
+                .map_err(api_err)?;
             }
             Ok(())
         },
         |res, qc, cx| {
             if res.is_ok() {
                 qc.invalidate_prefix(&["files"], cx);
-            }
-        },
-        cx,
-    );
-}
-
-/// Mutation: create a public share link for a file.
-pub fn mutate_create_share(
-    qc: &mut QueryClient,
-    api: TeldriveApi,
-    file_id: Uuid,
-    permission: SharePermission,
-    password: Option<String>,
-    expiry_days: Option<u32>,
-    cx: &mut Context<QueryClient>,
-) {
-    qc.run_mutation(
-        "create_share",
-        async move {
-            let idem = Uuid::new_v4();
-            let pw = match password {
-                Some(p) if !p.trim().is_empty() => Some(
-                    ShareCreateRequestPassword::from_str(p.trim())
-                        .map_err(|e| QueryError::new(e.to_string()))?,
-                ),
-                _ => None,
-            };
-            let expires_at = expiry_days.map(|d| Utc::now() + ChronoDuration::days(d as i64));
-            let body = ShareCreateRequest {
-                expires_at,
-                max_downloads: None,
-                password: pw,
-                permission,
-            };
-            api.client()
-                .create_share(&file_id, &idem, &body)
-                .await
-                .map(|r| r.into_inner())
-                .map_err(|e| api_err(ApiError::from_progenitor(e)))
-        },
-        move |res, qc, cx| {
-            if res.is_ok() {
-                qc.invalidate_prefix(&["file-shares"], cx);
-                qc.invalidate_prefix(&["shared"], cx);
             }
         },
         cx,
@@ -1517,11 +1500,10 @@ pub fn mutate_revoke_share(
     qc.run_mutation(
         "revoke_share",
         async move {
-            api.client()
-                .revoke_share(&share_id)
+            api.call_with_refresh(|client| async move { client.revoke_share(&share_id).await })
                 .await
                 .map(|_| ())
-                .map_err(|e| api_err(ApiError::from_progenitor(e)))
+                .map_err(api_err)
         },
         |res, qc, cx| {
             if res.is_ok() {
@@ -1659,6 +1641,41 @@ pub async fn fetch_public_share(
         .map_err(ApiError::from_progenitor)
 }
 
+/// Direct async helper to create a public share link and return the one-time `ShareCreated`
+/// payload (containing the opaque `token` and `public_url`).
+pub async fn create_share_direct(
+    api: TeldriveApi,
+    file_id: Uuid,
+    permission: SharePermission,
+    password: Option<String>,
+    expiry_days: Option<u32>,
+) -> Result<teldrive_api::types::ShareCreated, ApiError> {
+    let idem = Uuid::new_v4();
+    let pw = match password {
+        Some(p) if !p.trim().is_empty() => Some(
+            ShareCreateRequestPassword::from_str(p.trim()).map_err(|e| ApiError {
+                status: Some(422),
+                message: e.to_string(),
+                retry_after_seconds: None,
+                retryable: false,
+            })?,
+        ),
+        _ => None,
+    };
+    let expires_at = expiry_days.map(|d| Utc::now() + ChronoDuration::days(d as i64));
+    let body = ShareCreateRequest {
+        expires_at,
+        max_downloads: None,
+        password: pw,
+        permission,
+    };
+    api.call_with_refresh(|client| {
+        let body = body.clone();
+        async move { client.create_share(&file_id, &idem, &body).await }
+    })
+    .await
+}
+
 /// Direct async user search for resolving `@username` to Telegram `user_id` when granting access.
 pub async fn search_users_direct(
     api: TeldriveApi,
@@ -1691,11 +1708,12 @@ pub fn mutate_update_admin_user(
         "update_admin_user",
         async move {
             let body = UserAdminUpdateRequest { disabled, role };
-            api.client()
-                .update_admin_user(user_id, &body)
-                .await
-                .map(|r| r.into_inner())
-                .map_err(|e| api_err(ApiError::from_progenitor(e)))
+            api.call_with_refresh(|client| {
+                let body = body.clone();
+                async move { client.update_admin_user(user_id, &body).await }
+            })
+            .await
+            .map_err(api_err)
         },
         |res, qc, cx| {
             if res.is_ok() {
@@ -1728,11 +1746,12 @@ pub fn mutate_create_channel(
                 name: parsed_name,
                 selected: true,
             };
-            api.client()
-                .create_channel(&idem, &body)
-                .await
-                .map(|r| r.into_inner())
-                .map_err(|e| api_err(ApiError::from_progenitor(e)))
+            api.call_with_refresh(|client| {
+                let body = body.clone();
+                async move { client.create_channel(&idem, &body).await }
+            })
+            .await
+            .map_err(api_err)
         },
         |res, qc, cx| {
             if res.is_ok() {
@@ -1753,11 +1772,10 @@ pub fn mutate_select_channel(
     qc.run_mutation(
         "select_channel",
         async move {
-            api.client()
-                .select_channel(channel_id)
+            api.call_with_refresh(|client| async move { client.select_channel(channel_id).await })
                 .await
                 .map(|_| ())
-                .map_err(|e| api_err(ApiError::from_progenitor(e)))
+                .map_err(api_err)
         },
         |res, qc, cx| {
             if res.is_ok() {
@@ -1778,11 +1796,10 @@ pub fn mutate_delete_channel(
     qc.run_mutation(
         "delete_channel",
         async move {
-            api.client()
-                .delete_channel(channel_id)
+            api.call_with_refresh(|client| async move { client.delete_channel(channel_id).await })
                 .await
                 .map(|_| ())
-                .map_err(|e| api_err(ApiError::from_progenitor(e)))
+                .map_err(api_err)
         },
         |res, qc, cx| {
             if res.is_ok() {
@@ -1805,11 +1822,12 @@ pub fn mutate_create_bots(
         async move {
             let idem = Uuid::new_v4();
             let body = BotCreateRequest { tokens };
-            api.client()
-                .create_bots(&idem, &body)
-                .await
-                .map(|r| r.into_inner())
-                .map_err(|e| api_err(ApiError::from_progenitor(e)))
+            api.call_with_refresh(|client| {
+                let body = body.clone();
+                async move { client.create_bots(&idem, &body).await }
+            })
+            .await
+            .map_err(api_err)
         },
         |res, qc, cx| {
             if res.is_ok() {
@@ -1830,11 +1848,10 @@ pub fn mutate_provision_bots(
         "provision_bots",
         async move {
             let idem = Uuid::new_v4();
-            api.client()
-                .provision_bots(&idem)
+            api.call_with_refresh(|client| async move { client.provision_bots(&idem).await })
                 .await
                 .map(|_| ())
-                .map_err(|e| api_err(ApiError::from_progenitor(e)))
+                .map_err(api_err)
         },
         |res, qc, cx| {
             if res.is_ok() {
@@ -1855,11 +1872,10 @@ pub fn mutate_delete_bot(
     qc.run_mutation(
         "delete_bot",
         async move {
-            api.client()
-                .delete_bot(bot_id)
+            api.call_with_refresh(|client| async move { client.delete_bot(bot_id).await })
                 .await
                 .map(|_| ())
-                .map_err(|e| api_err(ApiError::from_progenitor(e)))
+                .map_err(api_err)
         },
         |res, qc, cx| {
             if res.is_ok() {
@@ -1880,11 +1896,10 @@ pub fn mutate_revoke_session(
     qc.run_mutation(
         "revoke_session",
         async move {
-            api.client()
-                .revoke_session(&session_id)
+            api.call_with_refresh(|client| async move { client.revoke_session(&session_id).await })
                 .await
                 .map(|_| ())
-                .map_err(|e| api_err(ApiError::from_progenitor(e)))
+                .map_err(api_err)
         },
         |res, qc, cx| {
             if res.is_ok() {
@@ -1905,11 +1920,10 @@ pub fn mutate_revoke_api_key(
     qc.run_mutation(
         "revoke_api_key",
         async move {
-            api.client()
-                .revoke_api_key(&api_key_id)
+            api.call_with_refresh(|client| async move { client.revoke_api_key(&api_key_id).await })
                 .await
                 .map(|_| ())
-                .map_err(|e| api_err(ApiError::from_progenitor(e)))
+                .map_err(api_err)
         },
         |res, qc, cx| {
             if res.is_ok() {
@@ -1930,11 +1944,13 @@ pub fn mutate_run_periodic_job(
     qc.run_mutation(
         "run_periodic_job",
         async move {
-            api.client()
-                .run_periodic_job(&job_id)
-                .await
-                .map(|_| ())
-                .map_err(|e| api_err(ApiError::from_progenitor(e)))
+            api.call_with_refresh(|client| {
+                let job_id = job_id.clone();
+                async move { client.run_periodic_job(&job_id).await }
+            })
+            .await
+            .map(|_| ())
+            .map_err(api_err)
         },
         |res, qc, cx| {
             if res.is_ok() {
@@ -1957,12 +1973,19 @@ pub fn mutate_toggle_periodic_job(
         "toggle_periodic_job",
         async move {
             let res = if pause {
-                api.client().pause_periodic_job(&job_id).await
+                api.call_with_refresh(|client| {
+                    let job_id = job_id.clone();
+                    async move { client.pause_periodic_job(&job_id).await }
+                })
+                .await
             } else {
-                api.client().resume_periodic_job(&job_id).await
+                api.call_with_refresh(|client| {
+                    let job_id = job_id.clone();
+                    async move { client.resume_periodic_job(&job_id).await }
+                })
+                .await
             };
-            res.map(|_| ())
-                .map_err(|e| api_err(ApiError::from_progenitor(e)))
+            res.map(|_| ()).map_err(api_err)
         },
         |res, qc, cx| {
             if res.is_ok() {
@@ -1983,11 +2006,13 @@ pub fn mutate_delete_periodic_job(
     qc.run_mutation(
         "delete_periodic_job",
         async move {
-            api.client()
-                .delete_periodic_job(&job_id)
-                .await
-                .map(|_| ())
-                .map_err(|e| api_err(ApiError::from_progenitor(e)))
+            api.call_with_refresh(|client| {
+                let job_id = job_id.clone();
+                async move { client.delete_periodic_job(&job_id).await }
+            })
+            .await
+            .map(|_| ())
+            .map_err(api_err)
         },
         |res, qc, cx| {
             if res.is_ok() {
@@ -2007,11 +2032,10 @@ pub fn mutate_reset_periodic_jobs(
     qc.run_mutation(
         "reset_periodic_jobs",
         async move {
-            api.client()
-                .reset_periodic_jobs()
+            api.call_with_refresh(|client| async move { client.reset_periodic_jobs().await })
                 .await
                 .map(|_| ())
-                .map_err(|e| api_err(ApiError::from_progenitor(e)))
+                .map_err(api_err)
         },
         |res, qc, cx| {
             if res.is_ok() {

@@ -1007,6 +1007,25 @@ pub fn render_preview_overlay(
                     ))
                 })
                 .child(header_icon_btn(
+                    "preview-copy-link",
+                    icons::COPY_ARROW_RIGHT,
+                    header_fg,
+                    header_hover,
+                    {
+                        let entity = entity.clone();
+                        let dl_id = item.id;
+                        let dl_name = item.name.clone();
+                        move |_, _, cx| {
+                            let dl_name = dl_name.clone();
+                            entity.update(cx, |this, cx| {
+                                let url = this.api.file_download_url(dl_id, &dl_name);
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(url));
+                                this.set_toast("Download link copied to clipboard", cx);
+                            });
+                        }
+                    },
+                ))
+                .child(header_icon_btn(
                     "preview-download",
                     icons::ARROW_DOWN_TO_LINE,
                     header_fg,

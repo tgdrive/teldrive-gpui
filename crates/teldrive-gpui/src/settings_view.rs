@@ -1171,11 +1171,11 @@ fn render_channels(
                             cx.spawn(async move |_, cx| {
                                 let res = gpui_tanstack::tokio_runtime()
                                     .spawn(async move {
-                                        api.client()
-                                            .discover_channels()
-                                            .await
-                                            .map(|r| r.into_inner().len())
-                                            .map_err(teldrive_api::ApiError::from_progenitor)
+                                        api.call_with_refresh(|client| async move {
+                                            client.discover_channels().await
+                                        })
+                                        .await
+                                        .map(|v| v.len())
                                     })
                                 .await;
                                 let _ = cx.update(|cx| {
@@ -1621,11 +1621,14 @@ fn render_api_keys(
                                                 name: parsed_name,
                                                 expires_at: None,
                                             };
-                                            api.client()
-                                                .create_api_key(&idem, &body)
-                                                .await
-                                                .map(|r| r.into_inner().secret)
-                                                .map_err(teldrive_api::ApiError::from_progenitor)
+                                            api.call_with_refresh(|client| {
+                                                let body = body.clone();
+                                                async move {
+                                                    client.create_api_key(&idem, &body).await
+                                                }
+                                            })
+                                            .await
+                                            .map(|r| r.secret)
                                         })
                                     .await;
                                     let _ = cx.update(|cx| {

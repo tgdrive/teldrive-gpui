@@ -226,6 +226,101 @@ pub fn start_download(
     .detach();
 }
 
+/// Start a native streaming download of a public share file into the user's Downloads folder,
+/// passing an optional `X-Share-Password` header for password-protected shares.
+pub fn start_public_share_download(
+    app: &mut TeldriveApp,
+    token: String,
+    nested_file_id: Option<Uuid>,
+    file_name: String,
+    password: Option<String>,
+    expected_size: Option<i64>,
+    cx: &mut Context<TeldriveApp>,
+) {
+    let downloads_dir = crate::prefs::default_downloads_dir();
+    let dest = unique_dest_path(&downloads_dir, &file_name);
+    let transfer_id = Uuid::new_v4();
+    let transferred = Arc::new(AtomicU64::new(0));
+    let total = Arc::new(AtomicU64::new(expected_size.unwrap_or(0).max(0) as u64));
+    let cancel = Arc::new(AtomicBool::new(false));
+
+    app.transfers.insert(
+        0,
+        TransferItem {
+            id: transfer_id,
+            kind: TransferKind::Download,
+            name: file_name.clone(),
+            dest_path: Some(dest.clone()),
+            transferred: transferred.clone(),
+            total: total.clone(),
+            status: TransferStatus::Running,
+            cancel: cancel.clone(),
+        },
+    );
+    app.transfer_shelf_open = true;
+    ensure_transfer_poll_loop(app, cx);
+    app.set_toast(format!("Downloading {file_name}…"), cx);
+
+    let api = app.api.clone();
+    let dest_for_task = dest.clone();
+    cx.spawn(async move |this, cx| {
+        let transferred_cb = transferred.clone();
+        let total_cb = total.clone();
+        let fname = file_name.clone();
+        let res = gpui_tanstack::tokio_runtime()
+            .spawn(async move {
+                api.download_public_share_to_path(
+                    &token,
+                    nested_file_id,
+                    &fname,
+                    password.as_deref(),
+                    &dest_for_task,
+                    cancel,
+                    move |done, tot| {
+                        transferred_cb.store(done, Ordering::Relaxed);
+                        if let Some(t) = tot {
+                            total_cb.store(t, Ordering::Relaxed);
+                        }
+                    },
+                )
+                .await
+            })
+            .await;
+
+        let _ = this.update(cx, |app, cx| {
+            if let Some(item) = app.transfers.iter_mut().find(|t| t.id == transfer_id) {
+                match res {
+                    Ok(Ok(bytes)) => {
+                        item.transferred.store(bytes, Ordering::Relaxed);
+                        if item.total.load(Ordering::Relaxed) == 0 {
+                            item.total.store(bytes, Ordering::Relaxed);
+                        }
+                        item.status = TransferStatus::Completed;
+                        app.set_toast(
+                            format!("Saved {} to {}", file_name, dest.display()),
+                            cx,
+                        );
+                    }
+                    Ok(Err(e)) if e.message == "Cancelled" => {
+                        item.status = TransferStatus::Cancelled;
+                        app.set_toast(format!("Cancelled download: {file_name}"), cx);
+                    }
+                    Ok(Err(e)) => {
+                        item.status = TransferStatus::Failed(e.message.clone());
+                        app.set_toast(format!("Download failed: {}", e.message), cx);
+                    }
+                    Err(e) => {
+                        item.status = TransferStatus::Failed(e.to_string());
+                        app.set_toast(format!("Download failed: {e}"), cx);
+                    }
+                }
+            }
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
 /// Enqueue one or more local files or folders for multipart upload into `parent_id`.
 pub fn start_upload_paths(
     app: &mut TeldriveApp,

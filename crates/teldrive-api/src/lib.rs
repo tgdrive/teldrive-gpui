@@ -696,10 +696,18 @@ impl TeldriveApi {
         hv.to_str().ok().map(|s| s.to_string())
     }
 
-    /// Authenticated content streaming URL for a file (`GET /api/v1/files/{id}/content/{name}`).
-    pub fn file_content_url(&self, file_id: uuid::Uuid, file_name: &str) -> String {
-        let encoded = file_name
-            .bytes()
+    /// Server origin URL without the trailing `/api` suffix (for public `/share/{token}` URLs).
+    pub fn origin_url(&self) -> String {
+        let trimmed = self.base_url.trim_end_matches('/');
+        trimmed
+            .strip_suffix("/api")
+            .unwrap_or(trimmed)
+            .to_string()
+    }
+
+    /// Percent-encode a single URL path segment (matching JS `encodeURIComponent`).
+    fn encode_path_segment(s: &str) -> String {
+        s.bytes()
             .map(|b| {
                 if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
                     (b as char).to_string()
@@ -707,11 +715,37 @@ impl TeldriveApi {
                     format!("%{b:02X}")
                 }
             })
-            .collect::<String>();
+            .collect()
+    }
+
+    /// Authenticated content streaming URL for a file (`GET /api/v1/files/{id}/content/{name}`).
+    pub fn file_content_url(&self, file_id: uuid::Uuid, file_name: &str) -> String {
+        let encoded = Self::encode_path_segment(file_name);
         format!(
             "{}/v1/files/{file_id}/content/{encoded}",
             self.base_url.trim_end_matches('/')
         )
+    }
+
+    /// Authenticated direct download URL for a file (`GET /api/v1/files/{id}/content/{name}?download=1`).
+    pub fn file_download_url(&self, file_id: uuid::Uuid, file_name: &str) -> String {
+        format!("{}?download=1", self.file_content_url(file_id, file_name))
+    }
+
+    /// Public share content URL (`GET /api/v1/public/shares/{token}/content/{name}` or nested file).
+    pub fn public_share_content_url(
+        &self,
+        token: &str,
+        file_id: Option<uuid::Uuid>,
+        file_name: &str,
+    ) -> String {
+        let base = self.base_url.trim_end_matches('/');
+        let tok = Self::encode_path_segment(token);
+        let name = Self::encode_path_segment(file_name);
+        match file_id {
+            Some(fid) => format!("{base}/v1/public/shares/{tok}/files/{fid}/content/{name}"),
+            None => format!("{base}/v1/public/shares/{tok}/content/{name}"),
+        }
     }
 
     /// Fetch raw file bytes from `GET /v1/files/{file_id}/content` with transparent
@@ -839,6 +873,45 @@ impl TeldriveApi {
         file_name: &str,
         dest: &Path,
         cancel: Arc<std::sync::atomic::AtomicBool>,
+        on_progress: F,
+    ) -> Result<u64, ApiError>
+    where
+        F: FnMut(u64, Option<u64>),
+    {
+
+        let url = self.file_content_url(file_id, file_name);
+        self.stream_url_to_path(&url, None, dest, cancel, on_progress)
+            .await
+    }
+
+    /// Stream-download a public share file to `dest`, passing optional `X-Share-Password`.
+    pub async fn download_public_share_to_path<F>(
+        &self,
+        token: &str,
+        nested_file_id: Option<uuid::Uuid>,
+        file_name: &str,
+        password: Option<&str>,
+        dest: &Path,
+        cancel: Arc<std::sync::atomic::AtomicBool>,
+        on_progress: F,
+    ) -> Result<u64, ApiError>
+    where
+        F: FnMut(u64, Option<u64>),
+    {
+        let url = format!(
+            "{}?download=1",
+            self.public_share_content_url(token, nested_file_id, file_name)
+        );
+        self.stream_url_to_path(&url, password, dest, cancel, on_progress)
+            .await
+    }
+
+    async fn stream_url_to_path<F>(
+        &self,
+        url: &str,
+        share_password: Option<&str>,
+        dest: &Path,
+        cancel: Arc<std::sync::atomic::AtomicBool>,
         mut on_progress: F,
     ) -> Result<u64, ApiError>
     where
@@ -847,19 +920,26 @@ impl TeldriveApi {
         use std::io::Write;
         use std::sync::atomic::Ordering;
 
-        let url = self.file_content_url(file_id, file_name);
-        let resp = self
-            .streaming_http
-            .get(&url)
+        let build_req = || {
+            let mut req = self.streaming_http.get(url);
+            if let Some(pw) = share_password {
+                if !pw.is_empty() {
+                    req = req.header("X-Share-Password", pw);
+                }
+            }
+            req
+        };
+
+        let resp = build_req()
             .send()
             .await
             .map_err(|e| ApiError::network(format!("Download error: {e}")))?;
         let mut resp = if resp.status() == reqwest::StatusCode::UNAUTHORIZED
+            && share_password.is_none()
             && self.has_refresh_cookie()
         {
             self.refresh_cookie_session().await?;
-            self.streaming_http
-                .get(&url)
+            build_req()
                 .send()
                 .await
                 .map_err(|e| ApiError::network(format!("Download error: {e}")))?
