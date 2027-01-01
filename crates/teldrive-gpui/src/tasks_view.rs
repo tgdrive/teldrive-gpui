@@ -16,7 +16,7 @@ use gpui::{
 use heroui_components::{
     ActiveHeroTheme as _, Alert, Button, Card, Chip, Disableable as _, EmptyState, HeroColor,
     HeroSize,
-    Input, PopoverCard, Sizable as _, Spinner,
+    Input, Anchor, Popover, Sizable as _, Spinner,
 };
 use teldrive_api::types::{Job, JobPage, JobPageMeta, JobQueueList, JobState, JobStatistics};
 
@@ -43,7 +43,7 @@ fn state_dot_color(status: JobState, cx: &Context<TeldriveApp>) -> Hsla {
     }
 }
 
-fn state_soft_colors(status: JobState, cx: &Context<TeldriveApp>) -> (Hsla, Hsla, Hsla) {
+fn state_soft_colors(status: JobState, cx: &gpui::App) -> (Hsla, Hsla, Hsla) {
     let c = cx.hero_theme().colors;
     match status {
         JobState::Completed => (c.success_soft, c.success, c.success),
@@ -58,7 +58,7 @@ fn state_soft_colors(status: JobState, cx: &Context<TeldriveApp>) -> (Hsla, Hsla
 
 /// Exact port of `TaskStatusChip` (`task-status-chip.tsx`):
 /// `Chip size="sm" variant="soft"` with an 8px colored status dot before the label.
-pub fn task_status_chip(status: JobState, cx: &Context<TeldriveApp>) -> AnyElement {
+pub fn task_status_chip(status: JobState, cx: &gpui::App) -> AnyElement {
     let (bg, fg, dot) = state_soft_colors(status, cx);
     div()
         .h(px(22.0))
@@ -197,349 +197,321 @@ pub fn render_tasks(
 
     // 2. PageToolbar — single horizontal row:
     //    [Search Input (flex-1)] [TaskStatusSelect (w-44)] [QueueManager ("Queues")] [Conditional "Clean"]
-    let status_trigger = div()
-        .id("tasks-status-select-trigger")
-        .relative()
-        .w(px(176.0))
-        .flex_shrink_0()
-        .child(
-            div()
-                .id("tasks-status-select-btn")
-                .h(px(34.0))
-                .w_full()
-                .px(px(12.0))
-                .rounded(px(10.0))
-                .border_1()
-                .border_color(if app.tasks_status_menu_open {
-                    c.accent
-                } else {
-                    c.border
-                })
-                .bg(c.surface)
-                .hover(|s| s.bg(c.default))
-                .cursor_pointer()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .when(!app.tasks_status_menu_open, |d| {
-                    d.on_click({
-                        let entity = entity.clone();
-                        move |_, _, cx| {
-                            entity.update(cx, |this, cx| {
-                                this.tasks_status_menu_open = true;
-                                this.tasks_queues_menu_open = false;
-                                cx.notify();
-                            });
+    let status_dot = state_dot_color(current_status, cx);
+    let status_counts: Vec<(JobState, i64)> = ALL_JOB_STATES
+        .into_iter()
+        .map(|s| (s, stat_count(stats_ref, s)))
+        .collect();
+    let status_trigger = div().w(px(176.0)).flex_shrink_0().child(
+        Popover::new("tasks-status-popover")
+            .anchor(Anchor::TopRight)
+            .open(app.tasks_status_menu_open)
+            .on_open_change({
+                let entity = entity.clone();
+                move |open, _, cx| {
+                    let open = *open;
+                    entity.update(cx, |this, cx| {
+                        this.tasks_status_menu_open = open;
+                        if open {
+                            this.tasks_queues_menu_open = false;
                         }
-                    })
-                })
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.0))
-                        .min_w_0()
-                        .child(
-                            div()
-                                .size(px(8.0))
-                                .rounded_full()
-                                .flex_shrink_0()
-                                .bg(state_dot_color(current_status, cx)),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(13.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(c.foreground)
-                                .truncate()
-                                .child(job_state_label(current_status)),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.0))
-                        .flex_shrink_0()
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(c.muted)
-                                .child(current_count.to_string()),
-                        )
-                        .child(icon_svg(icons::CHEVRON_DOWN, 12.0, c.muted)),
-                ),
-        )
-        .when(app.tasks_status_menu_open, |el| {
-            let mut list = div().flex().flex_col().gap(px(2.0)).w(px(220.0));
-            for state in ALL_JOB_STATES {
-                let count = stat_count(stats_ref, state);
-                let selected = state == current_status;
-                list = list.child(
-                    div()
-                        .id(SharedString::from(format!("task-status-opt-{state:?}")))
-                        .px(px(8.0))
-                        .py(px(6.0))
-                        .rounded(px(8.0))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .cursor_pointer()
-                        .when(selected, |s| s.bg(c.default))
-                        .hover(|s| s.bg(c.default))
-                        .on_click({
-                            let entity = entity.clone();
-                            move |_, _, cx| {
-                                entity.update(cx, |this, cx| {
-                                    this.tasks_status_menu_open = false;
-                                    this.navigate(
-                                        TeldriveRoute::Tasks(TaskSearch {
-                                            status: state,
-                                            query: String::new(),
-                                        }),
-                                        true,
-                                        cx,
-                                    );
-                                });
-                            }
-                        })
-                        .child(task_status_chip(state, cx))
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(c.muted)
-                                .child(count.to_string()),
-                        ),
-                );
-            }
-            el.child(
-                gpui::deferred(
-                    div()
-                        .absolute()
-                        .top(px(40.0))
-                        .right(px(0.0))
-                        .child(
-                            PopoverCard::new()
-                                .p(px(6.0))
-                                .on_close({
-                                    let entity = entity.clone();
-                                    move |_, cx| {
-                                        entity.update(cx, |this, cx| {
-                                            this.tasks_status_menu_open = false;
-                                            cx.notify();
-                                        });
-                                    }
-                                })
-                                .child(list),
-                        ),
-                )
-                .with_priority(25),
-            )
-        });
-
-    let queues_trigger = div()
-        .id("tasks-queues-trigger-wrap")
-        .relative()
-        .flex_shrink_0()
-        .child(
-            Button::new("tasks-queues-btn")
-                .secondary()
-                .with_size(HeroSize::Sm)
-                .child(icon_svg(icons::FUNNEL, 14.0, c.foreground))
-                .child("Queues")
-                .when(!app.tasks_queues_menu_open, |b| {
-                    b.on_click({
-                        let entity = entity.clone();
-                        move |_, _, cx| {
-                            entity.update(cx, |this, cx| {
-                                this.tasks_queues_menu_open = true;
-                                this.tasks_status_menu_open = false;
-                                cx.notify();
-                            });
-                        }
-                    })
-                }),
-        )
-        .when(app.tasks_queues_menu_open, |el| {
-            let mut body = div().flex().flex_col().w(px(380.0));
-            body = body.child(
+                        cx.notify();
+                    });
+                }
+            })
+            .p(px(6.0))
+            .trigger_with(move |is_open, _, _| {
                 div()
-                    .px(px(14.0))
-                    .py(px(12.0))
-                    .border_b_1()
-                    .border_color(c.border)
+                    .id("tasks-status-select-btn")
+                    .h(px(34.0))
+                    .w(px(176.0))
+                    .px(px(12.0))
+                    .rounded(px(10.0))
+                    .border_1()
+                    .border_color(if is_open { c.accent } else { c.border })
+                    .bg(c.surface)
+                    .hover(|s| s.bg(c.default))
+                    .cursor_pointer()
                     .flex()
-                    .flex_col()
-                    .gap(px(2.0))
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
                     .child(
                         div()
-                            .text_size(px(14.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c.foreground)
-                            .child("Queues"),
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .size(px(8.0))
+                                    .rounded_full()
+                                    .flex_shrink_0()
+                                    .bg(status_dot),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(c.foreground)
+                                    .truncate()
+                                    .child(job_state_label(current_status)),
+                            ),
                     )
                     .child(
                         div()
-                            .text_size(px(12.0))
-                            .text_color(c.muted)
-                            .child("Inspect queue activity and pause or resume processing."),
-                    ),
-            );
-
-            if let Some(ql) = &queues_snap.data {
-                if ql.queues.is_empty() {
-                    body = body.child(
-                        div()
-                            .px(px(14.0))
-                            .py(px(20.0))
-                            .text_size(px(12.0))
-                            .text_color(c.muted)
-                            .child("No active queues found."),
-                    );
-                } else {
-                    for (idx, q) in ql.queues.iter().enumerate() {
-                        let q_name = q.name.clone();
-                        let is_paused = q.paused;
-                        let is_last = idx + 1 == ql.queues.len();
-                        body = body.child(
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .flex_shrink_0()
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(c.muted)
+                                    .child(current_count.to_string()),
+                            )
+                            .child(icon_svg(icons::CHEVRON_DOWN, 12.0, c.muted)),
+                    )
+                    .into_any_element()
+            })
+            .content({
+                let entity = entity.clone();
+                move |_, _, cx| {
+                    let pop = cx.entity();
+                    let mut list = div().flex().flex_col().gap(px(2.0)).w(px(220.0));
+                    for &(state, count) in &status_counts {
+                        let selected = state == current_status;
+                        list = list.child(
                             div()
-                                .id(SharedString::from(format!("queue-pop-row-{idx}")))
-                                .px(px(14.0))
-                                .py(px(12.0))
-                                .when(!is_last, |s| s.border_b_1().border_color(c.separator))
+                                .id(SharedString::from(format!("task-status-opt-{state:?}")))
+                                .px(px(8.0))
+                                .py(px(6.0))
+                                .rounded(px(8.0))
                                 .flex()
                                 .flex_row()
                                 .items_center()
                                 .justify_between()
-                                .gap(px(12.0))
+                                .cursor_pointer()
+                                .when(selected, |s| s.bg(c.default))
+                                .hover(|s| s.bg(c.default))
+                                .on_click({
+                                    let entity = entity.clone();
+                                    let pop = pop.clone();
+                                    move |_, window, cx| {
+                                        pop.update(cx, |s, cx| s.dismiss(window, cx));
+                                        entity.update(cx, |this, cx| {
+                                            this.tasks_status_menu_open = false;
+                                            this.navigate(
+                                                TeldriveRoute::Tasks(TaskSearch {
+                                                    status: state,
+                                                    query: String::new(),
+                                                }),
+                                                true,
+                                                cx,
+                                            );
+                                        });
+                                    }
+                                })
+                                .child(task_status_chip(state, cx))
                                 .child(
                                     div()
+                                        .text_size(px(12.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(c.muted)
+                                        .child(count.to_string()),
+                                ),
+                        );
+                    }
+                    list
+                }
+            }),
+    );
+
+    let queues_data = queues_snap.data.as_ref().map(|ql| ql.queues.clone());
+    let queues_trigger = div().flex_shrink_0().child(
+        Popover::new("tasks-queues-popover")
+            .anchor(Anchor::TopRight)
+            .open(app.tasks_queues_menu_open)
+            .on_open_change({
+                let entity = entity.clone();
+                move |open, _, cx| {
+                    let open = *open;
+                    entity.update(cx, |this, cx| {
+                        this.tasks_queues_menu_open = open;
+                        if open {
+                            this.tasks_status_menu_open = false;
+                        }
+                        cx.notify();
+                    });
+                }
+            })
+            .p(px(0.0))
+            .trigger_with(move |_is_open, _, _| {
+                Button::new("tasks-queues-btn")
+                    .secondary()
+                    .with_size(HeroSize::Sm)
+                    .child(icon_svg(icons::FUNNEL, 14.0, c.foreground))
+                    .child("Queues")
+                    .into_any_element()
+            })
+            .content({
+                let entity = entity.clone();
+                move |_, _, _| {
+                    let mut body = div().flex().flex_col().w(px(380.0));
+                    body = body.child(
+                        div()
+                            .px(px(14.0))
+                            .py(px(12.0))
+                            .border_b_1()
+                            .border_color(c.border)
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(px(14.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(c.foreground)
+                                    .child("Queues"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(c.muted)
+                                    .child("Inspect queue activity and pause or resume processing."),
+                            ),
+                    );
+
+                    if let Some(queues) = &queues_data {
+                        if queues.is_empty() {
+                            body = body.child(
+                                div()
+                                    .px(px(14.0))
+                                    .py(px(20.0))
+                                    .text_size(px(12.0))
+                                    .text_color(c.muted)
+                                    .child("No active queues found."),
+                            );
+                        } else {
+                            for (idx, q) in queues.iter().enumerate() {
+                                let q_name = q.name.clone();
+                                let is_paused = q.paused;
+                                let is_last = idx + 1 == queues.len();
+                                body = body.child(
+                                    div()
+                                        .id(SharedString::from(format!("queue-pop-row-{idx}")))
+                                        .px(px(14.0))
+                                        .py(px(12.0))
+                                        .when(!is_last, |s| s.border_b_1().border_color(c.separator))
                                         .flex()
-                                        .flex_col()
-                                        .gap(px(4.0))
-                                        .min_w_0()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(12.0))
                                         .child(
                                             div()
                                                 .flex()
-                                                .flex_row()
-                                                .items_center()
-                                                .gap(px(8.0))
-                                                .child(
-                                                    div()
-                                                        .text_size(px(13.0))
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(c.foreground)
-                                                        .child(q.name.clone()),
-                                                )
+                                                .flex_col()
+                                                .gap(px(4.0))
+                                                .min_w_0()
                                                 .child(
                                                     div()
                                                         .flex()
                                                         .flex_row()
                                                         .items_center()
-                                                        .gap(px(4.0))
+                                                        .gap(px(8.0))
                                                         .child(
                                                             div()
-                                                                .size(px(7.0))
-                                                                .rounded_full()
-                                                                .bg(if is_paused {
-                                                                    c.warning
-                                                                } else {
-                                                                    c.success
-                                                                }),
+                                                                .text_size(px(13.0))
+                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                .text_color(c.foreground)
+                                                                .child(q.name.clone()),
                                                         )
                                                         .child(
                                                             div()
-                                                                .text_size(px(11.0))
-                                                                .text_color(if is_paused {
-                                                                    c.warning
-                                                                } else {
-                                                                    c.success
-                                                                })
-                                                                .child(if is_paused {
-                                                                    "Paused"
-                                                                } else {
-                                                                    "Active"
-                                                                }),
+                                                                .flex()
+                                                                .flex_row()
+                                                                .items_center()
+                                                                .gap(px(4.0))
+                                                                .child(
+                                                                    div()
+                                                                        .size(px(7.0))
+                                                                        .rounded_full()
+                                                                        .bg(if is_paused {
+                                                                            c.warning
+                                                                        } else {
+                                                                            c.success
+                                                                        }),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .text_size(px(11.0))
+                                                                        .text_color(if is_paused {
+                                                                            c.warning
+                                                                        } else {
+                                                                            c.success
+                                                                        })
+                                                                        .child(if is_paused {
+                                                                            "Paused"
+                                                                        } else {
+                                                                            "Active"
+                                                                        }),
+                                                                ),
                                                         ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.0))
+                                                        .text_color(c.muted)
+                                                        .child(format!(
+                                                            "Available {} · Running {}",
+                                                            q.available, q.running
+                                                        )),
                                                 ),
                                         )
                                         .child(
-                                            div()
-                                                .text_size(px(11.0))
-                                                .text_color(c.muted)
-                                                .child(format!(
-                                                    "Available {} · Running {}",
-                                                    q.available, q.running
-                                                )),
+                                            Button::new(SharedString::from(format!(
+                                                "queue-toggle-{idx}"
+                                            )))
+                                            .secondary()
+                                            .with_size(HeroSize::Sm)
+                                            .child(icon_svg(
+                                                if is_paused {
+                                                    icons::PLAY
+                                                } else {
+                                                    icons::PAUSE
+                                                },
+                                                12.0,
+                                                c.foreground,
+                                            ))
+                                            .child(if is_paused { "Resume" } else { "Pause" })
+                                            .on_click({
+                                                let entity = entity.clone();
+                                                move |_, _, cx| {
+                                                    entity.update(cx, |this, cx| {
+                                                        toggle_queue_pause(
+                                                            this,
+                                                            q_name.clone(),
+                                                            !is_paused,
+                                                            cx,
+                                                        );
+                                                    });
+                                                }
+                                            }),
                                         ),
-                                )
-                                .child(
-                                    Button::new(SharedString::from(format!(
-                                        "queue-toggle-{idx}"
-                                    )))
-                                    .secondary()
-                                    .with_size(HeroSize::Sm)
-                                    .child(icon_svg(
-                                        if is_paused {
-                                            icons::PLAY
-                                        } else {
-                                            icons::PAUSE
-                                        },
-                                        12.0,
-                                        c.foreground,
-                                    ))
-                                    .child(if is_paused { "Resume" } else { "Pause" })
-                                    .on_click({
-                                        let entity = entity.clone();
-                                        move |_, _, cx| {
-                                            entity.update(cx, |this, cx| {
-                                                toggle_queue_pause(
-                                                    this,
-                                                    q_name.clone(),
-                                                    !is_paused,
-                                                    cx,
-                                                );
-                                            });
-                                        }
-                                    }),
-                                ),
-                        );
+                                );
+                            }
+                        }
+                    } else {
+                        body = body.child(div().p(px(20.0)).child(Spinner::new()));
                     }
+                    body
                 }
-            } else {
-                body = body.child(div().p(px(20.0)).child(Spinner::new()));
-            }
-
-            el.child(
-                gpui::deferred(
-                    div()
-                        .absolute()
-                        .top(px(40.0))
-                        .right(px(0.0))
-                        .child(
-                            PopoverCard::new()
-                                .p(px(0.0))
-                                .on_close({
-                                    let entity = entity.clone();
-                                    move |_, cx| {
-                                        entity.update(cx, |this, cx| {
-                                            this.tasks_queues_menu_open = false;
-                                            cx.notify();
-                                        });
-                                    }
-                                })
-                                .child(body),
-                        ),
-                )
-                .with_priority(25),
-            )
-        });
+            }),
+    );
 
     let mut toolbar = div()
         .flex()

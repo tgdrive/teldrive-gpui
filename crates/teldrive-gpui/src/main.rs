@@ -30,7 +30,7 @@ use gpui_base::{Scrollbar, ScrollbarMode};
 use gpui_tanstack::{QueryClient, RouteTransition, Router};
 use heroui_components::{
     ActiveHeroTheme as _, Avatar, Button, Checkbox, Disableable as _, HeroSize, Input, InputState, Kbd, Label, Modal,
-    NumberField, Oklch, PopoverCard, Select, Separator, Sizable as _, Switch, ThemeMode, ToastId,
+    Anchor, NumberField, Oklch, Popover, Select, Separator, Sizable as _, Switch, ThemeMode, ToastId,
     ToastOptions, ToastPosition, Toaster, ToasterState,
 };
 use teldrive_api::{
@@ -197,7 +197,6 @@ pub struct TeldriveApp {
     pub search_filters_open: bool,
     pub tasks_status_menu_open: bool,
     pub tasks_queues_menu_open: bool,
-    pub open_select_id: Option<&'static str>,
     pub split_secondary_path: String,
     pub storage_range_days: usize,
     pub storage_hovered_day: Option<usize>,
@@ -562,7 +561,6 @@ impl TeldriveApp {
             share_permission: SharePermission::Read,
             share_expiry_days: 7,
             share_created_url: None,
-            open_select_id: None,
             toaster,
             preview: None,
             preview_media_loop_active: false,
@@ -627,7 +625,10 @@ impl TeldriveApp {
                 && !event.keystroke.modifiers.platform
                 && !event.keystroke.modifiers.shift
             {
-                if this.preview.is_some() {
+                if this.preview.is_some()
+                    || this.active_modal.is_some()
+                    || gpui_base::GlobalState::is_in_deferred_context(cx)
+                {
                     return;
                 }
                 this.dismiss_top_overlay(window, cx);
@@ -984,23 +985,6 @@ impl TeldriveApp {
         self.tasks_status_menu_open = false;
         self.tasks_queues_menu_open = false;
         self.mobile_sidebar_open = false;
-        self.open_select_id = None;
-    }
-
-    pub fn toggle_select(&mut self, id: &'static str, cx: &mut Context<Self>) {
-        if self.open_select_id == Some(id) {
-            self.open_select_id = None;
-        } else {
-            self.open_select_id = Some(id);
-        }
-        cx.notify();
-    }
-
-    pub fn close_select(&mut self, id: &'static str, cx: &mut Context<Self>) {
-        if self.open_select_id == Some(id) {
-            self.open_select_id = None;
-            cx.notify();
-        }
     }
 
     pub fn reset_login_flow(&mut self, cx: &mut Context<Self>) {
@@ -1574,7 +1558,6 @@ impl TeldriveApp {
         }
         self.pj_submitting = false;
         self.pj_error = None;
-        self.open_select_id = None;
         cx.notify();
     }
 
@@ -1589,7 +1572,6 @@ impl TeldriveApp {
         self.bg_upload_submitting = false;
         self.pj_error = None;
         self.pj_submitting = false;
-        self.open_select_id = None;
         cx.notify();
     }
 
@@ -1600,12 +1582,7 @@ impl TeldriveApp {
     }
 
     pub fn dismiss_top_overlay(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.open_select_id.is_some() {
-            self.open_select_id = None;
-        } else if self.active_modal.is_some() {
-            self.close_modal(cx);
-            return;
-        } else if self.has_any_menu_open() {
+        if self.has_any_menu_open() {
             self.close_all_menus();
         } else if self.transfer_shelf_open {
             self.transfer_shelf_open = false;
@@ -1921,27 +1898,113 @@ impl Render for TeldriveApp {
             .border_color(c.border)
             .px(px(12.0))
             .py(px(12.0))
-            .when(self.account_menu_open, |d| {
-                d.child(
-                    gpui::deferred(
-                        div()
-                            .absolute()
-                            .left(px(12.0))
-                            .bottom(px(74.0))
-                            .child(
-                                PopoverCard::new()
-                                    .w(px(236.0))
-                                    .p(px(6.0))
-                                    .gap(px(2.0))
-                                    .on_close({
-                                        let entity = entity.clone();
-                                        move |_, cx| {
-                                            entity.update(cx, |this, cx| {
-                                                this.account_menu_open = false;
-                                                cx.notify();
-                                            });
-                                        }
+            .child(
+                Popover::new("account-menu-popover")
+                    .anchor(Anchor::BottomLeft)
+                    .open(self.account_menu_open)
+                    .on_open_change({
+                        let entity = entity.clone();
+                        move |open, _, cx| {
+                            let open = *open;
+                            entity.update(cx, |this, cx| {
+                                this.account_menu_open = open;
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .w(px(236.0))
+                    .p(px(6.0))
+                    .gap(px(2.0))
+                    .trigger_with({
+                        let c = *c;
+                        let me_profile = me_profile.clone();
+                        let me_photo = me_photo.clone();
+                        move |_is_open, _, _| {
+                            div()
+                                .id("account-trigger")
+                                .h(px(56.0))
+                                .w_full()
+                                .rounded(px(12.0))
+                                .px(px(8.0))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .when(effective_collapsed, |d| d.justify_center())
+                                .when(!effective_collapsed, |d| d.gap(px(12.0)))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(default_hover_bg))
+                                .child({
+                                    let display_name = me_profile
+                                        .as_ref()
+                                        .and_then(|p| p.display_name.clone())
+                                        .or_else(|| {
+                                            me_profile.as_ref().and_then(|p| p.username.clone())
+                                        })
+                                        .unwrap_or_else(|| "Account".to_string());
+                                    let initials: String = display_name
+                                        .split_whitespace()
+                                        .filter_map(|w| w.chars().next())
+                                        .take(2)
+                                        .collect::<String>()
+                                        .to_uppercase();
+                                    Avatar::new(if initials.is_empty() {
+                                        "TD".to_string()
+                                    } else {
+                                        initials
                                     })
+                                    .image(me_photo.clone())
+                                })
+                                .when(!effective_collapsed, |d| {
+                                    let display_name = me_profile
+                                        .as_ref()
+                                        .and_then(|p| p.display_name.clone())
+                                        .or_else(|| {
+                                            me_profile.as_ref().and_then(|p| p.username.clone())
+                                        })
+                                        .unwrap_or_else(|| "Signed in".to_string());
+                                    let handle = me_profile
+                                        .as_ref()
+                                        .and_then(|p| p.username.as_ref().map(|u| format!("@{u}")))
+                                        .unwrap_or_else(|| {
+                                            me_profile
+                                                .as_ref()
+                                                .map(|p| format!("ID {}", p.user_id))
+                                                .unwrap_or_else(|| "Not connected".to_string())
+                                        });
+                                    d.child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .min_w_0()
+                                            .child(
+                                                div()
+                                                    .text_size(px(14.0))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(c.foreground)
+                                                    .truncate()
+                                                    .child(display_name),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.0))
+                                                    .text_color(c.muted)
+                                                    .truncate()
+                                                    .child(handle),
+                                            ),
+                                    )
+                                })
+                                .into_any_element()
+                        }
+                    })
+                    .content({
+                        let c = *c;
+                        let entity = entity.clone();
+                        move |_, _, cx| {
+                            let pop = cx.entity();
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
                                 .child(
                                     div()
                                         .id("account-menu-settings")
@@ -1958,8 +2021,11 @@ impl Render for TeldriveApp {
                                         .hover(move |s| s.bg(default_hover_bg))
                                         .on_click({
                                             let entity = entity.clone();
-                                            move |_, _, cx| {
+                                            let pop = pop.clone();
+                                            move |_, window, cx| {
+                                                pop.update(cx, |s, cx| s.dismiss(window, cx));
                                                 entity.update(cx, |this, cx| {
+                                                    this.account_menu_open = false;
                                                     this.navigate(
                                                         TeldriveRoute::Settings(
                                                             SettingsTab::Overview,
@@ -1989,8 +2055,11 @@ impl Render for TeldriveApp {
                                         .hover(move |s| s.bg(default_hover_bg))
                                         .on_click({
                                             let entity = entity.clone();
-                                            move |_, _, cx| {
+                                            let pop = pop.clone();
+                                            move |_, window, cx| {
+                                                pop.update(cx, |s, cx| s.dismiss(window, cx));
                                                 entity.update(cx, |this, cx| {
+                                                    this.account_menu_open = false;
                                                     this.logout(cx);
                                                 });
                                             }
@@ -2001,92 +2070,8 @@ impl Render for TeldriveApp {
                                             c.danger,
                                         ))
                                         .child("Log out"),
-                                ),
-                            ),
-                    )
-                    .with_priority(30),
-                )
-            })
-            .child(
-                div()
-                    .id("account-trigger")
-                    .h(px(56.0))
-                    .w_full()
-                    .rounded(px(12.0))
-                    .px(px(8.0))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .when(effective_collapsed, |d| d.justify_center())
-                    .when(!effective_collapsed, |d| d.gap(px(12.0)))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(default_hover_bg))
-                    .when(!self.account_menu_open, |d| {
-                        d.on_click({
-                            let entity = entity.clone();
-                            move |_, _, cx| {
-                                entity.update(cx, |this, cx| {
-                                    this.account_menu_open = true;
-                                    cx.notify();
-                                });
-                            }
-                        })
-                    })
-                    .child({
-                        let display_name = me_profile
-                            .as_ref()
-                            .and_then(|p| p.display_name.clone())
-                            .or_else(|| me_profile.as_ref().and_then(|p| p.username.clone()))
-                            .unwrap_or_else(|| "Account".to_string());
-                        let initials: String = display_name
-                            .split_whitespace()
-                            .filter_map(|w| w.chars().next())
-                            .take(2)
-                            .collect::<String>()
-                            .to_uppercase();
-                        Avatar::new(if initials.is_empty() {
-                            "TD".to_string()
-                        } else {
-                            initials
-                        })
-                        .image(me_photo.clone())
-                    })
-                    .when(!effective_collapsed, |d| {
-                        let display_name = me_profile
-                            .as_ref()
-                            .and_then(|p| p.display_name.clone())
-                            .or_else(|| me_profile.as_ref().and_then(|p| p.username.clone()))
-                            .unwrap_or_else(|| "Signed in".to_string());
-                        let handle = me_profile
-                            .as_ref()
-                            .and_then(|p| p.username.as_ref().map(|u| format!("@{u}")))
-                            .unwrap_or_else(|| {
-                                me_profile
-                                    .as_ref()
-                                    .map(|p| format!("ID {}", p.user_id))
-                                    .unwrap_or_else(|| "Not connected".to_string())
-                            });
-                        d.child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .text_size(px(14.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(c.foreground)
-                                        .truncate()
-                                        .child(display_name),
                                 )
-                                .child(
-                                    div()
-                                        .text_size(px(12.0))
-                                        .text_color(c.muted)
-                                        .truncate()
-                                        .child(handle),
-                                ),
-                        )
+                        }
                     }),
             )
             .when(!effective_collapsed, |d| {
@@ -2889,8 +2874,6 @@ impl Render for TeldriveApp {
                             .child({
                                 let share_perm = self.share_permission;
                                 let share_exp = self.share_expiry_days;
-                                let perm_open = self.open_select_id == Some("select-share-perm");
-                                let exp_open = self.open_select_id == Some("select-share-exp");
                                 let exp_opts: [(u32, &str); 4] = [
                                     (0, "No expiration"),
                                     (1, "1 day"),
@@ -2917,15 +2900,6 @@ impl Render for TeldriveApp {
                                             } else {
                                                 0
                                             }))
-                                            .open(perm_open)
-                                            .on_toggle({
-                                                let entity = entity.clone();
-                                                move |_, _, cx| {
-                                                    entity.update(cx, |this, cx| {
-                                                        this.toggle_select("select-share-perm", cx);
-                                                    });
-                                                }
-                                            })
                                             .on_select({
                                                 let entity = entity.clone();
                                                 move |idx, _, cx| {
@@ -2936,16 +2910,7 @@ impl Render for TeldriveApp {
                                                         } else {
                                                             SharePermission::Read
                                                         };
-                                                        this.open_select_id = None;
                                                         cx.notify();
-                                                    });
-                                                }
-                                            })
-                                            .on_close({
-                                                let entity = entity.clone();
-                                                move |_, cx| {
-                                                    entity.update(cx, |this, cx| {
-                                                        this.close_select("select-share-perm", cx);
                                                     });
                                                 }
                                             }),
@@ -2962,15 +2927,6 @@ impl Render for TeldriveApp {
                                             )
                                             .label("Expiration")
                                             .selected(Some(exp_idx))
-                                            .open(exp_open)
-                                            .on_toggle({
-                                                let entity = entity.clone();
-                                                move |_, _, cx| {
-                                                    entity.update(cx, |this, cx| {
-                                                        this.toggle_select("select-share-exp", cx);
-                                                    });
-                                                }
-                                            })
                                             .on_select({
                                                 let entity = entity.clone();
                                                 move |idx, _, cx| {
@@ -2980,16 +2936,7 @@ impl Render for TeldriveApp {
                                                         .unwrap_or(7);
                                                     entity.update(cx, |this, cx| {
                                                         this.share_expiry_days = days;
-                                                        this.open_select_id = None;
                                                         cx.notify();
-                                                    });
-                                                }
-                                            })
-                                            .on_close({
-                                                let entity = entity.clone();
-                                                move |_, cx| {
-                                                    entity.update(cx, |this, cx| {
-                                                        this.close_select("select-share-exp", cx);
                                                     });
                                                 }
                                             }),
@@ -3172,21 +3119,6 @@ impl Render for TeldriveApp {
                                                                 0
                                                             },
                                                         ))
-                                                        .open(
-                                                            self.open_select_id
-                                                                == Some("select-share-grant-perm"),
-                                                        )
-                                                        .on_toggle({
-                                                            let entity = entity.clone();
-                                                            move |_, _, cx| {
-                                                                entity.update(cx, |this, cx| {
-                                                                    this.toggle_select(
-                                                                        "select-share-grant-perm",
-                                                                        cx,
-                                                                    );
-                                                                });
-                                                            }
-                                                        })
                                                         .on_select({
                                                             let entity = entity.clone();
                                                             move |idx, _, cx| {
@@ -3198,19 +3130,7 @@ impl Render for TeldriveApp {
                                                                         } else {
                                                                             SharePermission::Read
                                                                         };
-                                                                    this.open_select_id = None;
                                                                     cx.notify();
-                                                                });
-                                                            }
-                                                        })
-                                                        .on_close({
-                                                            let entity = entity.clone();
-                                                            move |_, cx| {
-                                                                entity.update(cx, |this, cx| {
-                                                                    this.close_select(
-                                                                        "select-share-grant-perm",
-                                                                        cx,
-                                                                    );
                                                                 });
                                                             }
                                                         }),
@@ -4952,9 +4872,7 @@ impl Render for TeldriveApp {
                     .iter()
                     .position(|t| t.kind == selected_template);
 
-                let entity_tpl_open = entity.clone();
                 let entity_tpl_sel = entity.clone();
-                let entity_tpl_close = entity.clone();
                 let entity_priority = entity.clone();
                 let entity_attempts = entity.clone();
                 let entity_paused = entity.clone();
@@ -4973,17 +4891,10 @@ impl Render for TeldriveApp {
                         "Select a template to prefill…"
                     })
                     .selected(selected_tpl_idx)
-                    .open(self.open_select_id == Some("pj-template-select"))
-                    .on_toggle(move |_, _, cx| {
-                        entity_tpl_open.update(cx, |this, cx| {
-                            this.toggle_select("pj-template-select", cx);
-                        });
-                    })
                     .on_select(move |idx, window, cx| {
                         let idx = *idx;
                         if let Some(tpl) = templates_for_cb.get(idx).cloned() {
                             entity_tpl_sel.update(cx, |this, cx| {
-                                this.open_select_id = None;
                                 this.pj_selected_template = tpl.kind.clone();
                                 if !is_edit {
                                     let cur_id = this.pj_id_input.read(cx).value().trim().to_string();
@@ -5014,11 +4925,6 @@ impl Render for TeldriveApp {
                                 cx.notify();
                             });
                         }
-                    })
-                    .on_close(move |_, cx| {
-                        entity_tpl_close.update(cx, |this, cx| {
-                            this.close_select("pj-template-select", cx);
-                        });
                     });
 
                 let selected_tpl_desc = selected_tpl_idx
@@ -5666,6 +5572,7 @@ fn main() {
         .with_assets(assets::TeldriveAssets)
         .run(move |cx: &mut App| {
             assets::register_fonts(cx);
+            gpui_base::init(cx);
             heroui_tokens::init(cx);
             // Apply Teldrive's exact OKLCH theme overrides (`globals.css`) on top of HeroUI v3.
             theme::apply_teldrive_theme(start_dark, cx);

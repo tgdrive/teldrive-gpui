@@ -1833,41 +1833,22 @@ fn render_uploads(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> AnyEl
         .iter()
         .position(|(v, _)| *v == conflict)
         .unwrap_or(0);
-    let conflict_open = app.open_select_id == Some("select-upload-conflict");
     let conflict_row = div().w(px(190.0)).child(
         Select::new(
             "select-upload-conflict",
             conflict_opts.iter().map(|(_, l)| SharedString::from(*l)).collect(),
         )
         .selected(Some(conflict_idx))
-        .open(conflict_open)
-        .on_toggle({
-            let entity = entity.clone();
-            move |_, _, cx| {
-                entity.update(cx, |this, cx| {
-                    this.toggle_select("select-upload-conflict", cx);
-                });
-            }
-        })
         .on_select({
             let entity = entity.clone();
             move |idx, _, cx| {
                 if let Some(&(val, lbl)) = conflict_opts.get(*idx) {
                     entity.update(cx, |this, cx| {
                         this.pref_upload_conflict = val;
-                        this.open_select_id = None;
                         this.save_prefs();
                         this.set_toast(format!("Conflict policy set to {lbl}"), cx);
                     });
                 }
-            }
-        })
-        .on_close({
-            let entity = entity.clone();
-            move |_, cx| {
-                entity.update(cx, |this, cx| {
-                    this.close_select("select-upload-conflict", cx);
-                });
             }
         }),
     );
@@ -2057,41 +2038,22 @@ fn render_appearance(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> An
         ("hi", "हिन्दी"),
     ];
     let lang_idx = locales.iter().position(|(c, _)| *c == locale).unwrap_or(0);
-    let lang_open = app.open_select_id == Some("select-appearance-lang");
     let lang_grid = div().w(px(220.0)).child(
         Select::new(
             "select-appearance-lang",
             locales.iter().map(|(_, l)| SharedString::from(*l)).collect(),
         )
         .selected(Some(lang_idx))
-        .open(lang_open)
-        .on_toggle({
-            let entity = entity.clone();
-            move |_, _, cx| {
-                entity.update(cx, |this, cx| {
-                    this.toggle_select("select-appearance-lang", cx);
-                });
-            }
-        })
         .on_select({
             let entity = entity.clone();
             move |idx, _, cx| {
                 if let Some(&(code, native)) = locales.get(*idx) {
                     entity.update(cx, |this, cx| {
                         this.pref_locale = code;
-                        this.open_select_id = None;
                         this.save_prefs();
                         this.set_toast(format!("Language set to {native}"), cx);
                     });
                 }
-            }
-        })
-        .on_close({
-            let entity = entity.clone();
-            move |_, cx| {
-                entity.update(cx, |this, cx| {
-                    this.close_select("select-appearance-lang", cx);
-                });
             }
         }),
     );
@@ -2232,30 +2194,19 @@ fn render_reader(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> AnyEle
         (1024, "1 GB"),
     ];
     let limit_idx = limits.iter().position(|(m, _)| *m == limit).unwrap_or(3);
-    let limit_open = app.open_select_id == Some("select-reader-limit");
     let limit_pills = div().w(px(190.0)).child(
         Select::new(
             "select-reader-limit",
             limits.iter().map(|(_, l)| SharedString::from(*l)).collect(),
         )
         .selected(Some(limit_idx))
-        .open(limit_open)
         .disabled(!enabled)
-        .on_toggle({
-            let entity = entity.clone();
-            move |_, _, cx| {
-                entity.update(cx, |this, cx| {
-                    this.toggle_select("select-reader-limit", cx);
-                });
-            }
-        })
         .on_select({
             let entity = entity.clone();
             move |idx, _, cx| {
                 if let Some(&(mib, _)) = limits.get(*idx) {
                     entity.update(cx, |this, cx| {
                         this.pref_reader_cache_limit_mib = mib;
-                        this.open_select_id = None;
                         crate::prefs::trim_reader_cache(mib);
                         let (files, bytes) = crate::prefs::reader_cache_usage();
                         this.pref_reader_cache_files = files;
@@ -2264,14 +2215,6 @@ fn render_reader(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> AnyEle
                         cx.notify();
                     });
                 }
-            }
-        })
-        .on_close({
-            let entity = entity.clone();
-            move |_, cx| {
-                entity.update(cx, |this, cx| {
-                    this.close_select("select-reader-limit", cx);
-                });
             }
         }),
     );
@@ -2382,7 +2325,6 @@ fn render_player(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> AnyEle
         _ => 16.0,
     }) * (font_scale / 100.0)) as f32;
 
-    let open_select = app.open_select_id;
     let make_choices = |prefix: &'static str,
                         current: &'static str,
                         items: &'static [(&'static str, &'static str)],
@@ -2396,34 +2338,16 @@ fn render_player(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> AnyEle
                     items.iter().map(|(_, l)| SharedString::from(*l)).collect(),
                 )
                 .selected(Some(selected_idx))
-                .open(open_select == Some(prefix))
-                .on_toggle({
-                    let entity = entity.clone();
-                    move |_, _, cx| {
-                        entity.update(cx, |this, cx| {
-                            this.toggle_select(prefix, cx);
-                        });
-                    }
-                })
                 .on_select({
                     let entity = entity.clone();
                     move |idx, _, cx| {
                         if let Some(&(val, _)) = items.get(*idx) {
                             entity.update(cx, |this, cx| {
                                 on_pick(this, val);
-                                this.open_select_id = None;
                                 this.save_prefs();
                                 cx.notify();
                             });
                         }
-                    }
-                })
-                .on_close({
-                    let entity = entity.clone();
-                    move |_, cx| {
-                        entity.update(cx, |this, cx| {
-                            this.close_select(prefix, cx);
-                        });
                     }
                 }),
             )

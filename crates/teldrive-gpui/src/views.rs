@@ -9,7 +9,7 @@ use gpui_base::{Scrollbar, ScrollbarMode};
 use heroui_components::{
     ActiveHeroTheme as _, Alert, Button, Card, CardDescription, CardHeader,
     CardTitle, Checkbox, Chip, Disableable as _, EmptyState, HeroColor, HeroSize, Input,
-    PopoverCard, ProgressBar, Select, Selectable as _, Sizable as _, Spinner, Tab, Tabs,
+    Anchor, Popover, ProgressBar, Select, Selectable as _, Sizable as _, Spinner, Tab, Tabs,
 };
 use teldrive_api::types::{
     FileCategory, FileEntry, FileKind, FileSort, SharePermission, SortOrder,
@@ -920,149 +920,10 @@ fn render_file_browser_card(
             );
     }
 
-    let sort_popover = (is_primary && app.sort_menu_open).then(|| {
-        let sort_options = [
-            ("Name", FileSort::Name),
-            ("Modified", FileSort::UpdatedAt),
-            ("Size", FileSort::Size),
-        ];
-        let mut menu = PopoverCard::new()
-            .w(px(140.0))
-            .p(px(4.0))
-            .gap(px(2.0))
-            .on_close({
-                let entity = entity.clone();
-                move |_, cx| {
-                    entity.update(cx, |this, cx| {
-                        this.sort_menu_open = false;
-                        cx.notify();
-                    });
-                }
-            });
-        for (label, sort_val) in sort_options {
-            let active = search.sort == sort_val;
-            menu = menu.child(
-                div()
-                    .id(SharedString::from(format!("sort-opt-{label}")))
-                    .h(px(32.0))
-                    .px(px(10.0))
-                    .rounded(px(8.0))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .text_size(px(13.0))
-                    .text_color(if active { c.accent } else { c.foreground })
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover_bg))
-                    .on_click({
-                        let entity = entity.clone();
-                        let mut next = search.clone();
-                        next.sort = sort_val;
-                        move |_, _, cx| {
-                            entity.update(cx, |this, cx| {
-                                this.sort_menu_open = false;
-                                this.navigate(TeldriveRoute::Files(next.clone()), true, cx);
-                            });
-                        }
-                    })
-                    .child(label)
-                    .when(active, |d| d.child(icon_svg(icons::CHECK, 13.0, c.accent))),
-            );
-        }
-        gpui::deferred(
-            div()
-                .absolute()
-                .right_0()
-                .top(px(36.0))
-                .child(menu),
-        )
-        .with_priority(25)
-    });
-
-    let upload_popover = (is_primary && app.upload_menu_open).then(|| {
-        let entries = [
-            ("upload-files", icons::ARROW_UP_FROM_LINE, "Upload files"),
-            ("upload-folder", icons::FOLDER, "Upload folder"),
-            ("upload-bg", icons::LAYERS, "Background upload"),
-        ];
-        let mut menu = PopoverCard::new()
-            .w(px(184.0))
-            .p(px(4.0))
-            .gap(px(2.0))
-            .on_close({
-                let entity = entity.clone();
-                move |_, cx| {
-                    entity.update(cx, |this, cx| {
-                        this.upload_menu_open = false;
-                        cx.notify();
-                    });
-                }
-            });
-        for (id, icon_path, label) in entries {
-            menu = menu.child(
-                div()
-                    .id(id)
-                    .h(px(34.0))
-                    .px(px(10.0))
-                    .rounded(px(8.0))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .text_size(px(13.0))
-                    .text_color(c.foreground)
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover_bg))
-                    .on_click({
-                        let entity = entity.clone();
-                        let parent_id = search.parent_id;
-                        let current_path = search.path.clone();
-                        move |_, window, cx| {
-                            if id == "upload-bg" {
-                                let dest = current_path.clone();
-                                entity.update(cx, |this, cx| {
-                                    this.upload_menu_open = false;
-                                    this.open_background_upload_modal(dest, window, cx);
-                                });
-                                return;
-                            }
-                            let is_folder = id == "upload-folder";
-                            let prompt = cx.prompt_for_paths(gpui::PathPromptOptions {
-                                files: !is_folder,
-                                directories: is_folder,
-                                multiple: true,
-                                prompt: Some(label.into()),
-                            });
-                            entity.update(cx, |this, cx| {
-                                this.upload_menu_open = false;
-                                cx.notify();
-                                cx.spawn(async move |this, cx| {
-                                    if let Ok(Ok(Some(paths))) = prompt.await {
-                                        let _ = this.update(cx, |app, cx| {
-                                            crate::transfers::start_upload_paths(
-                                                app, paths, parent_id, cx,
-                                            );
-                                        });
-                                    }
-                                })
-                                .detach();
-                            });
-                        }
-                    })
-                    .child(icon_svg(icon_path, 14.0, c.muted))
-                    .child(label),
-            );
-        }
-        gpui::deferred(
-            div()
-                .absolute()
-                .right_0()
-                .top(px(36.0))
-                .child(menu),
-        )
-        .with_priority(25)
-    });
+    let sort_popover_id = SharedString::from(format!("sort-popover-{pane_id}"));
+    let upload_popover_id = SharedString::from(format!("upload-popover-{pane_id}"));
+    let sort_btn_id = SharedString::from(format!("btn-sort-{pane_id}"));
+    let upload_btn_id = SharedString::from(format!("btn-upload-{pane_id}"));
 
     let secondary_icon_btn = |id: String,
                               icon_path: &'static str,
@@ -1184,11 +1045,29 @@ fn render_file_browser_card(
                 .items_center()
                 .gap(px(6.0))
                 .child(
-                    div()
-                        .relative()
-                        .child(
+                    Popover::new(sort_popover_id)
+                        .anchor(Anchor::TopRight)
+                        .when(is_primary, |p| {
+                            p.open(app.sort_menu_open).on_open_change({
+                                let entity = entity.clone();
+                                move |open, _, cx| {
+                                    let open = *open;
+                                    entity.update(cx, |this, cx| {
+                                        this.sort_menu_open = open;
+                                        if open {
+                                            this.upload_menu_open = false;
+                                        }
+                                        cx.notify();
+                                    });
+                                }
+                            })
+                        })
+                        .w(px(140.0))
+                        .p(px(4.0))
+                        .gap(px(2.0))
+                        .trigger_with(move |_is_open, _, _| {
                             div()
-                                .id(SharedString::from(format!("btn-sort-{pane_id}")))
+                                .id(sort_btn_id.clone())
                                 .h(px(32.0))
                                 .px(px(12.0))
                                 .rounded_full()
@@ -1202,22 +1081,63 @@ fn render_file_browser_card(
                                 .text_color(c.foreground)
                                 .cursor_pointer()
                                 .hover(move |s| s.opacity(0.88))
-                                .when(!app.sort_menu_open, |d| {
-                                    d.on_click({
-                                        let entity = entity.clone();
-                                        move |_, _, cx| {
-                                            entity.update(cx, |this, cx| {
-                                                this.sort_menu_open = true;
-                                                this.upload_menu_open = false;
-                                                cx.notify();
-                                            });
-                                        }
-                                    })
-                                })
                                 .child(sort_label)
-                                .child(icon_svg(icons::CHEVRON_DOWN, 12.0, c.muted)),
-                        )
-                        .when_some(sort_popover, |d, pop| d.child(pop)),
+                                .child(icon_svg(icons::CHEVRON_DOWN, 12.0, c.muted))
+                                .into_any_element()
+                        })
+                        .content({
+                            let entity = entity.clone();
+                            let search = search.clone();
+                            move |_, _, cx| {
+                                let pop = cx.entity();
+                                let sort_options = [
+                                    ("Name", FileSort::Name),
+                                    ("Modified", FileSort::UpdatedAt),
+                                    ("Size", FileSort::Size),
+                                ];
+                                let mut list = div().flex().flex_col().gap(px(2.0));
+                                for (label, sort_val) in sort_options {
+                                    let active = search.sort == sort_val;
+                                    list = list.child(
+                                        div()
+                                            .id(SharedString::from(format!("sort-opt-{label}")))
+                                            .h(px(32.0))
+                                            .px(px(10.0))
+                                            .rounded(px(8.0))
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .justify_between()
+                                            .text_size(px(13.0))
+                                            .text_color(if active { c.accent } else { c.foreground })
+                                            .cursor_pointer()
+                                            .hover(move |s| s.bg(hover_bg))
+                                            .on_click({
+                                                let entity = entity.clone();
+                                                let pop = pop.clone();
+                                                let mut next = search.clone();
+                                                next.sort = sort_val;
+                                                move |_, window, cx| {
+                                                    pop.update(cx, |s, cx| s.dismiss(window, cx));
+                                                    entity.update(cx, |this, cx| {
+                                                        this.sort_menu_open = false;
+                                                        this.navigate(
+                                                            TeldriveRoute::Files(next.clone()),
+                                                            true,
+                                                            cx,
+                                                        );
+                                                    });
+                                                }
+                                            })
+                                            .child(label)
+                                            .when(active, |d| {
+                                                d.child(icon_svg(icons::CHECK, 13.0, c.accent))
+                                            }),
+                                    );
+                                }
+                                list
+                            }
+                        })
                 )
                 .child(secondary_icon_btn(
                     format!("btn-order-{pane_id}"),
@@ -1269,11 +1189,29 @@ fn render_file_browser_card(
                         }),
                     ))
                     .child(
-                        div()
-                            .relative()
-                            .child(
+                        Popover::new(upload_popover_id)
+                            .anchor(Anchor::TopRight)
+                            .when(is_primary, |p| {
+                                p.open(app.upload_menu_open).on_open_change({
+                                    let entity = entity.clone();
+                                    move |open, _, cx| {
+                                        let open = *open;
+                                        entity.update(cx, |this, cx| {
+                                            this.upload_menu_open = open;
+                                            if open {
+                                                this.sort_menu_open = false;
+                                            }
+                                            cx.notify();
+                                        });
+                                    }
+                                })
+                            })
+                            .w(px(184.0))
+                            .p(px(4.0))
+                            .gap(px(2.0))
+                            .trigger_with(move |_is_open, _, _| {
                                 div()
-                                    .id(SharedString::from(format!("btn-upload-{pane_id}")))
+                                    .id(upload_btn_id.clone())
                                     .size(px(32.0))
                                     .rounded_full()
                                     .bg(c.accent)
@@ -1282,25 +1220,98 @@ fn render_file_browser_card(
                                     .justify_center()
                                     .cursor_pointer()
                                     .hover(|s| s.opacity(0.9))
-                                    .when(!app.upload_menu_open, |d| {
-                                        d.on_click({
-                                            let entity = entity.clone();
-                                            move |_, _, cx| {
-                                                entity.update(cx, |this, cx| {
-                                                    this.upload_menu_open = true;
-                                                    this.sort_menu_open = false;
-                                                    cx.notify();
-                                                });
-                                            }
-                                        })
-                                    })
                                     .child(icon_svg(
                                         icons::ARROW_UP_FROM_LINE,
                                         15.0,
                                         c.accent_foreground,
-                                    )),
-                            )
-                            .when_some(upload_popover, |d, pop| d.child(pop)),
+                                    ))
+                                    .into_any_element()
+                            })
+                            .content({
+                                let entity = entity.clone();
+                                let parent_id = search.parent_id;
+                                let current_path = search.path.clone();
+                                move |_, _, cx| {
+                                    let pop = cx.entity();
+                                    let entries = [
+                                        ("upload-files", icons::ARROW_UP_FROM_LINE, "Upload files"),
+                                        ("upload-folder", icons::FOLDER, "Upload folder"),
+                                        ("upload-bg", icons::LAYERS, "Background upload"),
+                                    ];
+                                    let mut list = div().flex().flex_col().gap(px(2.0));
+                                    for (id, icon_path, label) in entries {
+                                        list = list.child(
+                                            div()
+                                                .id(id)
+                                                .h(px(34.0))
+                                                .px(px(10.0))
+                                                .rounded(px(8.0))
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap(px(8.0))
+                                                .text_size(px(13.0))
+                                                .text_color(c.foreground)
+                                                .cursor_pointer()
+                                                .hover(move |s| s.bg(hover_bg))
+                                                .on_click({
+                                                    let entity = entity.clone();
+                                                    let pop = pop.clone();
+                                                    let current_path = current_path.clone();
+                                                    move |_, window, cx| {
+                                                        pop.update(cx, |s, cx| {
+                                                            s.dismiss(window, cx)
+                                                        });
+                                                        if id == "upload-bg" {
+                                                            let dest = current_path.clone();
+                                                            entity.update(cx, |this, cx| {
+                                                                this.upload_menu_open = false;
+                                                                this.open_background_upload_modal(
+                                                                    dest, window, cx,
+                                                                );
+                                                            });
+                                                            return;
+                                                        }
+                                                        let is_folder = id == "upload-folder";
+                                                        let prompt = cx.prompt_for_paths(
+                                                            gpui::PathPromptOptions {
+                                                                files: !is_folder,
+                                                                directories: is_folder,
+                                                                multiple: true,
+                                                                prompt: Some(label.into()),
+                                                            },
+                                                        );
+                                                        entity.update(cx, |this, cx| {
+                                                            this.upload_menu_open = false;
+                                                            cx.notify();
+                                                            cx.spawn(async move |this, cx| {
+                                                                if let Ok(Ok(Some(paths))) =
+                                                                    prompt.await
+                                                                {
+                                                                    let _ = this.update(
+                                                                        cx,
+                                                                        |app, cx| {
+                                                                            crate::transfers::start_upload_paths(
+                                                                                app,
+                                                                                paths,
+                                                                                parent_id,
+                                                                                cx,
+                                                                            );
+                                                                        },
+                                                                    );
+                                                                }
+                                                            })
+                                                            .detach();
+                                                        });
+                                                    }
+                                                })
+                                                .child(icon_svg(icon_path, 14.0, c.muted))
+                                                .child(label),
+                                        );
+                                    }
+                                    list
+                                }
+                            })
                     )
                 })
                 .child(toggle_icon_btn(
@@ -2006,223 +2017,7 @@ fn render_search(
         + usize::from(params.kind.is_some())
         + usize::from(params.encrypted.is_some());
 
-    let filters_popover = app.search_filters_open.then(|| {
-        let mut pop = PopoverCard::new()
-            .w(px(300.0))
-            .p(px(14.0))
-            .gap(px(12.0))
-            .on_close({
-                let entity = entity.clone();
-                move |_, cx| {
-                    entity.update(cx, |this, cx| {
-                        if this.open_select_id.is_none() {
-                            this.search_filters_open = false;
-                            cx.notify();
-                        }
-                    });
-                }
-            });
-
-        let open_sel = app.open_select_id;
-
-        // Type filter (All / Files / Folders)
-        let kind_opts: [(Option<FileKind>, &str); 3] = [
-            (None, "All"),
-            (Some(FileKind::File), "Files"),
-            (Some(FileKind::Folder), "Folders"),
-        ];
-        let kind_idx = kind_opts
-            .iter()
-            .position(|(k, _)| *k == params.kind)
-            .unwrap_or(0);
-        let kind_row = Select::new(
-            "select-sf-kind",
-            kind_opts.iter().map(|(_, l)| SharedString::from(*l)).collect(),
-        )
-        .selected(Some(kind_idx))
-        .open(open_sel == Some("select-sf-kind"))
-        .on_toggle({
-            let entity = entity.clone();
-            move |_, _, cx| {
-                entity.update(cx, |this, cx| {
-                    this.toggle_select("select-sf-kind", cx);
-                });
-            }
-        })
-        .on_select({
-            let entity = entity.clone();
-            let base = params.clone();
-            move |idx, _, cx| {
-                if let Some(&(k, _)) = kind_opts.get(*idx) {
-                    let mut next = base.clone();
-                    next.kind = k;
-                    entity.update(cx, |this, cx| {
-                        this.open_select_id = None;
-                        this.navigate(TeldriveRoute::Search(next.clone()), true, cx);
-                    });
-                }
-            }
-        })
-        .on_close({
-            let entity = entity.clone();
-            move |_, cx| {
-                entity.update(cx, |this, cx| {
-                    this.close_select("select-sf-kind", cx);
-                });
-            }
-        });
-
-        // Encryption filter
-        let enc_opts: [(Option<bool>, &str); 3] = [
-            (None, "All"),
-            (Some(true), "Encrypted"),
-            (Some(false), "Unencrypted"),
-        ];
-        let enc_idx = enc_opts
-            .iter()
-            .position(|(e, _)| *e == params.encrypted)
-            .unwrap_or(0);
-        let enc_row = Select::new(
-            "select-sf-enc",
-            enc_opts.iter().map(|(_, l)| SharedString::from(*l)).collect(),
-        )
-        .selected(Some(enc_idx))
-        .open(open_sel == Some("select-sf-enc"))
-        .on_toggle({
-            let entity = entity.clone();
-            move |_, _, cx| {
-                entity.update(cx, |this, cx| {
-                    this.toggle_select("select-sf-enc", cx);
-                });
-            }
-        })
-        .on_select({
-            let entity = entity.clone();
-            let base = params.clone();
-            move |idx, _, cx| {
-                if let Some(&(enc, _)) = enc_opts.get(*idx) {
-                    let mut next = base.clone();
-                    next.encrypted = enc;
-                    entity.update(cx, |this, cx| {
-                        this.open_select_id = None;
-                        this.navigate(TeldriveRoute::Search(next.clone()), true, cx);
-                    });
-                }
-            }
-        })
-        .on_close({
-            let entity = entity.clone();
-            move |_, cx| {
-                entity.update(cx, |this, cx| {
-                    this.close_select("select-sf-enc", cx);
-                });
-            }
-        });
-
-        // Category filter
-        let cats: [(Option<FileCategory>, &str); 7] = [
-            (None, "All"),
-            (Some(FileCategory::Video), "Videos"),
-            (Some(FileCategory::Image), "Images"),
-            (Some(FileCategory::Audio), "Audio"),
-            (Some(FileCategory::Document), "Documents"),
-            (Some(FileCategory::Archive), "Archives"),
-            (Some(FileCategory::Other), "Other"),
-        ];
-        let cat_idx = cats
-            .iter()
-            .position(|(cat, _)| *cat == params.category)
-            .unwrap_or(0);
-        let cat_row = Select::new(
-            "select-sf-cat",
-            cats.iter().map(|(_, l)| SharedString::from(*l)).collect(),
-        )
-        .selected(Some(cat_idx))
-        .open(open_sel == Some("select-sf-cat"))
-        .on_toggle({
-            let entity = entity.clone();
-            move |_, _, cx| {
-                entity.update(cx, |this, cx| {
-                    this.toggle_select("select-sf-cat", cx);
-                });
-            }
-        })
-        .on_select({
-            let entity = entity.clone();
-            let base = params.clone();
-            move |idx, _, cx| {
-                if let Some(&(cat, _)) = cats.get(*idx) {
-                    let mut next = base.clone();
-                    next.category = cat;
-                    entity.update(cx, |this, cx| {
-                        this.open_select_id = None;
-                        this.navigate(TeldriveRoute::Search(next.clone()), true, cx);
-                    });
-                }
-            }
-        })
-        .on_close({
-            let entity = entity.clone();
-            move |_, cx| {
-                entity.update(cx, |this, cx| {
-                    this.close_select("select-sf-cat", cx);
-                });
-            }
-        });
-
-        pop = pop
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(c.muted)
-                            .child("Type"),
-                    )
-                    .child(kind_row),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(c.muted)
-                            .child("Encryption"),
-                    )
-                    .child(enc_row),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(c.muted)
-                            .child("Category"),
-                    )
-                    .child(cat_row),
-            );
-
-        gpui::deferred(
-            div()
-                .absolute()
-                .right_0()
-                .top(px(36.0))
-                .child(pop),
-        )
-        .with_priority(25)
-    });
+    let filters_open = app.search_filters_open;
 
     // Active filter chips bar
     let mut chips_bar = div().flex().flex_row().flex_wrap().items_center().gap(px(6.0));
@@ -2332,9 +2127,23 @@ fn render_search(
                 .items_center()
                 .gap(px(6.0))
                 .child(
-                    div()
-                        .relative()
-                        .child(
+                    Popover::new("search-filters-popover")
+                        .anchor(Anchor::TopRight)
+                        .open(filters_open)
+                        .on_open_change({
+                            let entity = entity.clone();
+                            move |open, _, cx| {
+                                let open = *open;
+                                entity.update(cx, |this, cx| {
+                                    this.search_filters_open = open;
+                                    cx.notify();
+                                });
+                            }
+                        })
+                        .w(px(300.0))
+                        .p(px(14.0))
+                        .gap(px(12.0))
+                        .trigger_with(move |_is_open, _, _| {
                             Button::new("btn-search-filters")
                                 .label(if filter_count > 0 {
                                     format!("Filters ({filter_count})")
@@ -2343,19 +2152,160 @@ fn render_search(
                                 })
                                 .secondary()
                                 .with_size(HeroSize::Sm)
-                                .when(!app.search_filters_open, |b| {
-                                    b.on_click({
-                                        let entity = entity.clone();
-                                        move |_, _, cx| {
+                                .into_any_element()
+                        })
+                        .content({
+                            let entity = entity.clone();
+                            let params = params.clone();
+                            move |_, _, _| {
+                                let kind_opts: [(Option<FileKind>, &str); 3] = [
+                                    (None, "All"),
+                                    (Some(FileKind::File), "Files"),
+                                    (Some(FileKind::Folder), "Folders"),
+                                ];
+                                let kind_idx = kind_opts
+                                    .iter()
+                                    .position(|(k, _)| *k == params.kind)
+                                    .unwrap_or(0);
+                                let kind_row = Select::new(
+                                    "select-sf-kind",
+                                    kind_opts.iter().map(|(_, l)| SharedString::from(*l)).collect(),
+                                )
+                                .selected(Some(kind_idx))
+                                .on_select({
+                                    let entity = entity.clone();
+                                    let base = params.clone();
+                                    move |idx, _, cx| {
+                                        if let Some(&(k, _)) = kind_opts.get(*idx) {
+                                            let mut next = base.clone();
+                                            next.kind = k;
                                             entity.update(cx, |this, cx| {
-                                                this.search_filters_open = true;
-                                                cx.notify();
+                                                this.navigate(
+                                                    TeldriveRoute::Search(next.clone()),
+                                                    true,
+                                                    cx,
+                                                );
                                             });
                                         }
-                                    })
-                                }),
-                        )
-                        .when_some(filters_popover, |d, pop| d.child(pop)),
+                                    }
+                                });
+
+                                let enc_opts: [(Option<bool>, &str); 3] = [
+                                    (None, "All"),
+                                    (Some(true), "Encrypted"),
+                                    (Some(false), "Unencrypted"),
+                                ];
+                                let enc_idx = enc_opts
+                                    .iter()
+                                    .position(|(e, _)| *e == params.encrypted)
+                                    .unwrap_or(0);
+                                let enc_row = Select::new(
+                                    "select-sf-enc",
+                                    enc_opts.iter().map(|(_, l)| SharedString::from(*l)).collect(),
+                                )
+                                .selected(Some(enc_idx))
+                                .on_select({
+                                    let entity = entity.clone();
+                                    let base = params.clone();
+                                    move |idx, _, cx| {
+                                        if let Some(&(enc, _)) = enc_opts.get(*idx) {
+                                            let mut next = base.clone();
+                                            next.encrypted = enc;
+                                            entity.update(cx, |this, cx| {
+                                                this.navigate(
+                                                    TeldriveRoute::Search(next.clone()),
+                                                    true,
+                                                    cx,
+                                                );
+                                            });
+                                        }
+                                    }
+                                });
+
+                                let cats: [(Option<FileCategory>, &str); 7] = [
+                                    (None, "All"),
+                                    (Some(FileCategory::Video), "Videos"),
+                                    (Some(FileCategory::Image), "Images"),
+                                    (Some(FileCategory::Audio), "Audio"),
+                                    (Some(FileCategory::Document), "Documents"),
+                                    (Some(FileCategory::Archive), "Archives"),
+                                    (Some(FileCategory::Other), "Other"),
+                                ];
+                                let cat_idx = cats
+                                    .iter()
+                                    .position(|(cat, _)| *cat == params.category)
+                                    .unwrap_or(0);
+                                let cat_row = Select::new(
+                                    "select-sf-cat",
+                                    cats.iter().map(|(_, l)| SharedString::from(*l)).collect(),
+                                )
+                                .selected(Some(cat_idx))
+                                .on_select({
+                                    let entity = entity.clone();
+                                    let base = params.clone();
+                                    move |idx, _, cx| {
+                                        if let Some(&(cat, _)) = cats.get(*idx) {
+                                            let mut next = base.clone();
+                                            next.category = cat;
+                                            entity.update(cx, |this, cx| {
+                                                this.navigate(
+                                                    TeldriveRoute::Search(next.clone()),
+                                                    true,
+                                                    cx,
+                                                );
+                                            });
+                                        }
+                                    }
+                                });
+
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(12.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(6.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.0))
+                                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                                    .text_color(c.muted)
+                                                    .child("Type"),
+                                            )
+                                            .child(kind_row),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(6.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.0))
+                                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                                    .text_color(c.muted)
+                                                    .child("Encryption"),
+                                            )
+                                            .child(enc_row),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(6.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.0))
+                                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                                    .text_color(c.muted)
+                                                    .child("Category"),
+                                            )
+                                            .child(cat_row),
+                                    )
+                            }
+                        })
                 ),
         );
 
