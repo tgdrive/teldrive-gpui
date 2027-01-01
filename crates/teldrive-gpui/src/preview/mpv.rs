@@ -6,8 +6,10 @@
 //! without X11/Wayland subsurface clipping.
 
 use std::ffi::{CStr, CString, c_char, c_double, c_int, c_void};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
@@ -96,6 +98,9 @@ struct MpvVtable {
     render_context_free: FnMpvRenderContextFree,
 }
 
+unsafe impl Send for MpvVtable {}
+unsafe impl Sync for MpvVtable {}
+
 impl MpvVtable {
     fn load() -> Result<Self, String> {
         let candidates: &[&str] = if cfg!(target_os = "macos") {
@@ -165,10 +170,42 @@ impl MpvVtable {
     }
 }
 
+struct RenderWakeState {
+    dirty: bool,
+    shutdown: bool,
+    max_dims: (u32, u32),
+    video_dims: (u32, u32),
+}
+
+struct RenderWake {
+    state: Mutex<RenderWakeState>,
+    cv: Condvar,
+}
+
 unsafe extern "C" fn on_mpv_render_update(ctx: *mut c_void) {
     if !ctx.is_null() {
-        let flag = unsafe { &*(ctx as *const AtomicBool) };
-        flag.store(true, Ordering::Release);
+        let wake = unsafe { &*(ctx as *const RenderWake) };
+        if let Ok(mut st) = wake.state.lock() {
+            st.dirty = true;
+            wake.cv.notify_one();
+        }
+    }
+}
+
+fn compute_render_dims(video_dims: (u32, u32), max_dims: (u32, u32)) -> (u32, u32) {
+    let max_w = max_dims.0.clamp(320, 1920);
+    let max_h = max_dims.1.clamp(180, 1080);
+    let (vw, vh) = video_dims;
+    if vw > 0 && vh > 0 {
+        // Never upscale in CPU swscale; let GPUI's GPU sampler handle upscaling.
+        let scale = (max_w as f64 / vw as f64)
+            .min(max_h as f64 / vh as f64)
+            .min(1.0);
+        let w = (((vw as f64 * scale).round() as u32).clamp(64, max_w) & !3).max(64);
+        let h = (((vh as f64 * scale).round() as u32).clamp(64, max_h) & !1).max(64);
+        (w, h)
+    } else {
+        ((max_w & !3).max(320), (max_h & !1).max(180))
     }
 }
 
@@ -239,13 +276,24 @@ impl Default for MpvSnapshot {
 }
 
 pub struct MpvEngine {
-    vt: MpvVtable,
+    vt: Arc<MpvVtable>,
     handle: *mut MpvHandle,
     render_ctx: *mut MpvRenderContext,
-    frame_dirty: Box<AtomicBool>,
+    wake: Arc<RenderWake>,
+    latest_frame: Arc<Mutex<Option<Arc<RenderImage>>>>,
+    frame_seq: Arc<AtomicU64>,
+    presented_seq: u64,
+    render_thread: Option<JoinHandle<()>>,
     audio_only: bool,
     last_frame: Option<Arc<RenderImage>>,
-    last_render_dims: (u32, u32),
+    // Track list cache to avoid per-tick FFI enumeration overhead.
+    tracks_dirty: AtomicBool,
+    cached_track_count: i64,
+    cached_audio_tracks: Vec<MediaTrack>,
+    cached_subtitle_tracks: Vec<MediaTrack>,
+    cached_active_aid: Option<i64>,
+    cached_active_sid: Option<i64>,
+    last_tracks_poll: Option<Instant>,
 }
 
 // `MpvEngine` is owned by `TeldriveApp` on the GPUI main thread.
@@ -253,7 +301,7 @@ unsafe impl Send for MpvEngine {}
 
 impl MpvEngine {
     pub fn new(audio_only: bool, cookie_header: Option<&str>) -> Result<Self, String> {
-        let vt = MpvVtable::load()?;
+        let vt = Arc::new(MpvVtable::load()?);
         let handle = unsafe { (vt.create)() };
         if handle.is_null() {
             return Err("mpv_create() returned null".to_string());
@@ -271,7 +319,12 @@ impl MpvEngine {
         if audio_only {
             set_opt("vid", "no");
         } else {
-            set_opt("hwdec", "auto-safe");
+            set_opt("hwdec", "auto-copy");
+            set_opt("vd-lavc-threads", "0");
+            set_opt("sws-scaler", "fast-bilinear");
+            set_opt("sws-fast", "yes");
+            set_opt("dither", "no");
+            set_opt("framedrop", "vo");
             set_opt("keep-open", "yes");
         }
         set_opt("osd-level", "0");
@@ -296,8 +349,19 @@ impl MpvEngine {
             return Err(format!("mpv_initialize failed: {msg}"));
         }
 
-        let frame_dirty = Box::new(AtomicBool::new(false));
+        let wake = Arc::new(RenderWake {
+            state: Mutex::new(RenderWakeState {
+                dirty: false,
+                shutdown: false,
+                max_dims: (1280, 720),
+                video_dims: (0, 0),
+            }),
+            cv: Condvar::new(),
+        });
+        let latest_frame: Arc<Mutex<Option<Arc<RenderImage>>>> = Arc::new(Mutex::new(None));
+        let frame_seq = Arc::new(AtomicU64::new(0));
         let mut render_ctx: *mut MpvRenderContext = std::ptr::null_mut();
+        let mut render_thread: Option<JoinHandle<()>> = None;
 
         if !audio_only {
             let api_sw = CString::new("sw").unwrap();
@@ -323,8 +387,92 @@ impl MpvEngine {
                 (vt.render_context_set_update_cb)(
                     render_ctx,
                     Some(on_mpv_render_update),
-                    (&*frame_dirty as *const AtomicBool) as *mut c_void,
+                    Arc::as_ptr(&wake) as *mut c_void,
                 );
+            }
+
+            let vt_bg = Arc::clone(&vt);
+            let wake_bg = Arc::clone(&wake);
+            let latest_bg = Arc::clone(&latest_frame);
+            let seq_bg = Arc::clone(&frame_seq);
+            let ctx_addr = render_ctx as usize;
+
+            if let Ok(handle_bg) = thread::Builder::new()
+                .name("teldrive-mpv-render".to_string())
+                .spawn(move || {
+                    let fmt_bgra = CString::new("bgra").unwrap();
+                    let render_ctx = ctx_addr as *mut MpvRenderContext;
+                    loop {
+                        let (max_dims, video_dims) = {
+                            let mut st = match wake_bg.state.lock() {
+                                Ok(g) => g,
+                                Err(_) => break,
+                            };
+                            while !st.dirty && !st.shutdown {
+                                match wake_bg.cv.wait_timeout(st, Duration::from_millis(100)) {
+                                    Ok((guard, _)) => st = guard,
+                                    Err(_) => return,
+                                }
+                            }
+                            if st.shutdown {
+                                break;
+                            }
+                            st.dirty = false;
+                            (st.max_dims, st.video_dims)
+                        };
+
+                        let flags = unsafe { (vt_bg.render_context_update)(render_ctx) };
+                        if (flags & MPV_RENDER_UPDATE_FRAME) == 0 {
+                            continue;
+                        }
+
+                        let (w, h) = compute_render_dims(video_dims, max_dims);
+                        let mut dims: [c_int; 2] = [w as c_int, h as c_int];
+                        let mut stride: usize = (w as usize) * 4;
+                        let mut buf: Vec<u8> = vec![0u8; stride * (h as usize)];
+
+                        let mut params = [
+                            MpvRenderParam {
+                                param_type: MPV_RENDER_PARAM_SW_SIZE,
+                                data: dims.as_mut_ptr() as *mut c_void,
+                            },
+                            MpvRenderParam {
+                                param_type: MPV_RENDER_PARAM_SW_FORMAT,
+                                data: fmt_bgra.as_ptr() as *mut c_void,
+                            },
+                            MpvRenderParam {
+                                param_type: MPV_RENDER_PARAM_SW_STRIDE,
+                                data: (&mut stride as *mut usize) as *mut c_void,
+                            },
+                            MpvRenderParam {
+                                param_type: MPV_RENDER_PARAM_SW_POINTER,
+                                data: buf.as_mut_ptr() as *mut c_void,
+                            },
+                            MpvRenderParam {
+                                param_type: MPV_RENDER_PARAM_INVALID,
+                                data: std::ptr::null_mut(),
+                            },
+                        ];
+
+                        let rc =
+                            unsafe { (vt_bg.render_context_render)(render_ctx, params.as_mut_ptr()) };
+                        if rc < 0 {
+                            continue;
+                        }
+
+                        // `"bgra"` writes B, G, R, A=255 directly in native SIMD — zero Rust pixel loop.
+                        if let Some(img) = RgbaImage::from_raw(w, h, buf) {
+                            let render_img =
+                                Arc::new(RenderImage::new(smallvec![Frame::new(img)]));
+                            if let Ok(mut slot) = latest_bg.lock() {
+                                *slot = Some(render_img);
+                            }
+                            seq_bg.fetch_add(1, Ordering::Release);
+                        }
+                    }
+                })
+            {
+                render_thread = Some(handle_bg);
             }
         }
 
@@ -332,15 +480,27 @@ impl MpvEngine {
             vt,
             handle,
             render_ctx,
-            frame_dirty,
+            wake,
+            latest_frame,
+            frame_seq,
+            presented_seq: 0,
+            render_thread,
             audio_only,
             last_frame: None,
-            last_render_dims: (0, 0),
+            tracks_dirty: AtomicBool::new(true),
+            cached_track_count: -1,
+            cached_audio_tracks: Vec::new(),
+            cached_subtitle_tracks: Vec::new(),
+            cached_active_aid: None,
+            cached_active_sid: None,
+            last_tracks_poll: None,
         })
     }
 
     pub fn load_url(&mut self, url: &str) -> Result<(), String> {
         self.last_frame = None;
+        self.tracks_dirty.store(true, Ordering::Release);
+        self.cached_track_count = -1;
         self.command(&["loadfile", url, "replace"])
     }
 
@@ -501,6 +661,7 @@ impl MpvEngine {
 
     pub fn set_audio_track(&self, aid: i64) {
         self.set_property_i64("aid", aid);
+        self.tracks_dirty.store(true, Ordering::Release);
     }
 
     pub fn set_subtitle_track(&self, sid: Option<i64>) {
@@ -508,6 +669,7 @@ impl MpvEngine {
             Some(id) => self.set_property_i64("sid", id),
             None => self.set_property_str("sid", "no"),
         }
+        self.tracks_dirty.store(true, Ordering::Release);
     }
 
     pub fn apply_caption_style(&self, cfg: &CaptionStyleConfig) {
@@ -554,7 +716,7 @@ impl MpvEngine {
         self.set_property_i64("sub-pos", (100 - cfg.pos_percent).clamp(10, 100));
     }
 
-    pub fn poll_snapshot(&self) -> MpvSnapshot {
+    pub fn poll_snapshot(&mut self) -> MpvSnapshot {
         let time_pos = self.get_property_f64("time-pos").unwrap_or(0.0).max(0.0);
         let duration = self.get_property_f64("duration").unwrap_or(0.0).max(0.0);
         let buffered_end = self
@@ -575,45 +737,71 @@ impl MpvEngine {
         let video_width = self.get_property_i64("video-params/w").unwrap_or(0).max(0) as u32;
         let video_height = self.get_property_i64("video-params/h").unwrap_or(0).max(0) as u32;
 
-        let track_count = self.get_property_i64("track-list/count").unwrap_or(0).clamp(0, 64);
-        let mut audio_tracks = Vec::new();
-        let mut subtitle_tracks = Vec::new();
-        let mut active_aid = None;
-        let mut active_sid = None;
-
-        for idx in 0..track_count {
-            let Some(kind) = self.get_property_string(&format!("track-list/{idx}/type")) else {
-                continue;
-            };
-            let id = self.get_property_i64(&format!("track-list/{idx}/id")).unwrap_or(idx + 1);
-            let title = self.get_property_string(&format!("track-list/{idx}/title"));
-            let lang = self.get_property_string(&format!("track-list/{idx}/lang"));
-            let selected = self
-                .get_property_flag(&format!("track-list/{idx}/selected"))
-                .unwrap_or(false);
-            let label = match (title.filter(|s| !s.is_empty()), lang.clone().filter(|s| !s.is_empty())) {
-                (Some(t), Some(l)) => format!("{t} ({})", l.to_uppercase()),
-                (Some(t), None) => t,
-                (None, Some(l)) => format!("Track {id} ({})", l.to_uppercase()),
-                (None, None) => format!("Track {id}"),
-            };
-            let track = MediaTrack {
-                id,
-                label,
-                lang,
-                selected,
-            };
-            if kind == "audio" {
-                if selected {
-                    active_aid = Some(id);
+        if video_width > 0 && video_height > 0 {
+            if let Ok(mut st) = self.wake.state.lock() {
+                if st.video_dims != (video_width, video_height) {
+                    st.video_dims = (video_width, video_height);
+                    st.dirty = true;
+                    self.wake.cv.notify_one();
                 }
-                audio_tracks.push(track);
-            } else if kind == "sub" {
-                if selected {
-                    active_sid = Some(id);
-                }
-                subtitle_tracks.push(track);
             }
+        }
+
+        let track_count = self.get_property_i64("track-list/count").unwrap_or(0).clamp(0, 64);
+        let need_tracks = self.tracks_dirty.swap(false, Ordering::AcqRel)
+            || track_count != self.cached_track_count
+            || self
+                .last_tracks_poll
+                .map(|t| t.elapsed() >= Duration::from_secs(2))
+                .unwrap_or(true);
+
+        if need_tracks {
+            let mut audio_tracks = Vec::new();
+            let mut subtitle_tracks = Vec::new();
+            let mut active_aid = None;
+            let mut active_sid = None;
+
+            for idx in 0..track_count {
+                let Some(kind) = self.get_property_string(&format!("track-list/{idx}/type")) else {
+                    continue;
+                };
+                let id = self.get_property_i64(&format!("track-list/{idx}/id")).unwrap_or(idx + 1);
+                let title = self.get_property_string(&format!("track-list/{idx}/title"));
+                let lang = self.get_property_string(&format!("track-list/{idx}/lang"));
+                let selected = self
+                    .get_property_flag(&format!("track-list/{idx}/selected"))
+                    .unwrap_or(false);
+                let label = match (title.filter(|s| !s.is_empty()), lang.clone().filter(|s| !s.is_empty())) {
+                    (Some(t), Some(l)) => format!("{t} ({})", l.to_uppercase()),
+                    (Some(t), None) => t,
+                    (None, Some(l)) => format!("Track {id} ({})", l.to_uppercase()),
+                    (None, None) => format!("Track {id}"),
+                };
+                let track = MediaTrack {
+                    id,
+                    label,
+                    lang,
+                    selected,
+                };
+                if kind == "audio" {
+                    if selected {
+                        active_aid = Some(id);
+                    }
+                    audio_tracks.push(track);
+                } else if kind == "sub" {
+                    if selected {
+                        active_sid = Some(id);
+                    }
+                    subtitle_tracks.push(track);
+                }
+            }
+
+            self.cached_track_count = track_count;
+            self.cached_audio_tracks = audio_tracks;
+            self.cached_subtitle_tracks = subtitle_tracks;
+            self.cached_active_aid = active_aid;
+            self.cached_active_sid = active_sid;
+            self.last_tracks_poll = Some(Instant::now());
         }
 
         MpvSnapshot {
@@ -629,82 +817,56 @@ impl MpvEngine {
             looping,
             video_width,
             video_height,
-            audio_tracks,
-            subtitle_tracks,
-            active_aid,
-            active_sid,
+            audio_tracks: self.cached_audio_tracks.clone(),
+            subtitle_tracks: self.cached_subtitle_tracks.clone(),
+            active_aid: self.cached_active_aid,
+            active_sid: self.cached_active_sid,
         }
     }
 
-    /// Pull a newly rendered video frame (if dirty) into a GPUI `RenderImage`.
-    pub fn render_frame_if_needed(
+    /// Consume the latest background-rendered video frame (non-blocking).
+    /// Returns `(has_new_frame, evicted_previous_frame)` so the caller can drop the
+    /// evicted texture from GPUI's GPU sprite atlas immediately.
+    pub fn consume_ready_frame(
         &mut self,
         target_w: u32,
         target_h: u32,
-    ) -> Option<Arc<RenderImage>> {
+    ) -> (bool, Option<Arc<RenderImage>>) {
         if self.audio_only || self.render_ctx.is_null() {
-            return None;
-        }
-        let w = target_w.clamp(320, 1920);
-        let h = target_h.clamp(180, 1080);
-
-        let dirty = self.frame_dirty.swap(false, Ordering::AcqRel);
-        let resized = self.last_render_dims != (w, h);
-        if !dirty && !resized && self.last_frame.is_some() {
-            return self.last_frame.clone();
+            return (false, None);
         }
 
-        let flags = unsafe { (self.vt.render_context_update)(self.render_ctx) };
-        if (flags & MPV_RENDER_UPDATE_FRAME) == 0 && !resized && self.last_frame.is_some() {
-            return self.last_frame.clone();
+        let max_dims = (target_w.clamp(320, 1920), target_h.clamp(180, 1080));
+        if let Ok(mut st) = self.wake.state.lock() {
+            if st.max_dims != max_dims {
+                st.max_dims = max_dims;
+                st.dirty = true;
+                self.wake.cv.notify_one();
+            }
         }
 
-        let mut dims: [c_int; 2] = [w as c_int, h as c_int];
-        let fmt = CString::new("bgr0").unwrap();
-        let mut stride: usize = (w as usize) * 4;
-        let mut buf: Vec<u8> = vec![0u8; stride * (h as usize)];
-
-        let mut params = [
-            MpvRenderParam {
-                param_type: MPV_RENDER_PARAM_SW_SIZE,
-                data: dims.as_mut_ptr() as *mut c_void,
-            },
-            MpvRenderParam {
-                param_type: MPV_RENDER_PARAM_SW_FORMAT,
-                data: fmt.as_ptr() as *mut c_void,
-            },
-            MpvRenderParam {
-                param_type: MPV_RENDER_PARAM_SW_STRIDE,
-                data: (&mut stride as *mut usize) as *mut c_void,
-            },
-            MpvRenderParam {
-                param_type: MPV_RENDER_PARAM_SW_POINTER,
-                data: buf.as_mut_ptr() as *mut c_void,
-            },
-            MpvRenderParam {
-                param_type: MPV_RENDER_PARAM_INVALID,
-                data: std::ptr::null_mut(),
-            },
-        ];
-
-        let rc = unsafe { (self.vt.render_context_render)(self.render_ctx, params.as_mut_ptr()) };
-        if rc < 0 {
-            return self.last_frame.clone();
+        let seq = self.frame_seq.load(Ordering::Acquire);
+        if seq == self.presented_seq {
+            return (false, None);
         }
 
-        // `bgr0` already has B, G, R in GPUI's native BGRA channel order; set alpha to 255.
-        for chunk in buf.chunks_exact_mut(4) {
-            chunk[3] = 255;
-        }
+        let next = self
+            .latest_frame
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take());
 
-        if let Some(img) = RgbaImage::from_raw(w, h, buf) {
-            let render_img = Arc::new(RenderImage::new(smallvec![Frame::new(img)]));
-            self.last_frame = Some(render_img.clone());
-            self.last_render_dims = (w, h);
-            Some(render_img)
+        if let Some(render_img) = next {
+            self.presented_seq = seq;
+            let evicted = self.last_frame.replace(render_img);
+            (true, evicted)
         } else {
-            self.last_frame.clone()
+            (false, None)
         }
+    }
+
+    pub fn take_last_frame(&mut self) -> Option<Arc<RenderImage>> {
+        self.last_frame.take()
     }
 
     pub fn current_frame(&self) -> Option<Arc<RenderImage>> {
@@ -714,6 +876,13 @@ impl MpvEngine {
 
 impl Drop for MpvEngine {
     fn drop(&mut self) {
+        if let Ok(mut st) = self.wake.state.lock() {
+            st.shutdown = true;
+            self.wake.cv.notify_all();
+        }
+        if let Some(handle) = self.render_thread.take() {
+            let _ = handle.join();
+        }
         unsafe {
             if !self.render_ctx.is_null() {
                 (self.vt.render_context_set_update_cb)(

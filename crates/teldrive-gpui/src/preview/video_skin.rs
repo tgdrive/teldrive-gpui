@@ -9,6 +9,7 @@
 //! - Right cluster: Captions (`CC`), Settings `Menu` popover (Audio tracks, Speed radio group, Subtitles + Caption Styles synced to `libmpv`), Loop, Fullscreen
 //! - Right-click `ContextMenu` (Play/Pause, Loop, Mute, Copy stream URL)
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -49,6 +50,7 @@ pub struct VideoPlayerState {
     pub caption_delay: f64,
     pub caption_pos: i64,
     pub last_sid: Option<i64>,
+    pub last_snapshot_poll: Option<Instant>,
 }
 
 impl Default for VideoPlayerState {
@@ -74,6 +76,7 @@ impl VideoPlayerState {
             caption_delay: 0.0,
             caption_pos: 0,
             last_sid: None,
+            last_snapshot_poll: None,
         }
     }
 
@@ -84,6 +87,7 @@ impl VideoPlayerState {
         audio_only: bool,
         caption_cfg: &CaptionStyleConfig,
     ) {
+        self.last_snapshot_poll = None;
         self.engine = None;
         self.snapshot = MpvSnapshot::default();
         self.stream_url = url.clone();
@@ -108,21 +112,37 @@ impl VideoPlayerState {
         }
     }
 
-    pub fn stop(&mut self) {
+    pub fn stop(&mut self) -> Option<Arc<gpui::RenderImage>> {
+        let evicted = self.engine.as_mut().and_then(|e| e.take_last_frame());
         self.engine = None;
+        self.last_snapshot_poll = None;
         self.snapshot = MpvSnapshot::default();
         self.settings_menu = None;
         self.context_menu_pos = None;
+        evicted
     }
 
-    pub fn tick(&mut self, target_w: u32, target_h: u32) {
-        if let Some(ref mut engine) = self.engine {
+    /// Non-blocking frame + throttled metadata tick.
+    /// Returns `(ui_needs_notify, evicted_gpu_frame)`.
+    pub fn tick(&mut self, target_w: u32, target_h: u32) -> (bool, Option<Arc<gpui::RenderImage>>) {
+        let Some(ref mut engine) = self.engine else {
+            return (false, None);
+        };
+        let (new_frame, evicted) = engine.consume_ready_frame(target_w, target_h);
+        let should_poll = self
+            .last_snapshot_poll
+            .map(|t| t.elapsed() >= Duration::from_millis(200))
+            .unwrap_or(true);
+        let mut changed = new_frame;
+        if should_poll {
             self.snapshot = engine.poll_snapshot();
             if let Some(sid) = self.snapshot.active_sid {
                 self.last_sid = Some(sid);
             }
-            let _ = engine.render_frame_if_needed(target_w, target_h);
+            self.last_snapshot_poll = Some(Instant::now());
+            changed = true;
         }
+        (changed, evicted)
     }
 
     pub fn touch(&mut self) {

@@ -271,7 +271,9 @@ impl TeldriveApp {
 
     pub fn close_preview(&mut self, cx: &mut Context<Self>) {
         if let Some(ref mut p) = self.preview {
-            p.video.stop();
+            if let Some(evicted) = p.video.stop() {
+                cx.drop_image(evicted, None);
+            }
         }
         self.preview = None;
         cx.notify();
@@ -286,7 +288,9 @@ impl TeldriveApp {
         if next == p.current_index {
             return;
         }
-        p.video.stop();
+        if let Some(evicted) = p.video.stop() {
+            cx.drop_image(evicted, None);
+        }
         p.current_index = next;
         self.load_current_preview_item(cx);
         cx.notify();
@@ -303,7 +307,9 @@ impl TeldriveApp {
         p.image = ImageViewerState::new();
         p.code = CodeViewerState::new();
         p.pdf = PdfViewerState::new();
-        p.video.stop();
+        if let Some(evicted) = p.video.stop() {
+            cx.drop_image(evicted, None);
+        }
 
         let Some(item) = p.current_item().cloned() else {
             return;
@@ -399,7 +405,7 @@ impl TeldriveApp {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(33))
+                    .timer(Duration::from_millis(16))
                     .await;
                 let keep_running = this
                     .update(cx, |app, cx| {
@@ -408,8 +414,13 @@ impl TeldriveApp {
                             return false;
                         };
                         if p.video.engine.is_some() {
-                            p.video.tick(1280, 720);
-                            cx.notify();
+                            let (changed, evicted) = p.video.tick(1280, 720);
+                            if let Some(old_frame) = evicted {
+                                cx.drop_image(old_frame, None);
+                            }
+                            if changed {
+                                cx.notify();
+                            }
                         }
                         true
                     })
