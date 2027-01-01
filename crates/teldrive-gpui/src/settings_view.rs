@@ -1984,6 +1984,7 @@ fn render_appearance(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> An
                     move |_, _, cx| {
                         entity.update(cx, |this, cx| {
                             this.pref_theme_choice = ThemeChoice::System;
+                            crate::prefs::save_theme(ThemeChoice::System);
                             cx.notify();
                         });
                     }
@@ -2005,6 +2006,7 @@ fn render_appearance(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> An
                         theme::apply_teldrive_theme(false, cx);
                         entity.update(cx, |this, cx| {
                             this.pref_theme_choice = ThemeChoice::Light;
+                            crate::prefs::save_theme(ThemeChoice::Light);
                             cx.notify();
                         });
                     }
@@ -2026,6 +2028,7 @@ fn render_appearance(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> An
                         theme::apply_teldrive_theme(true, cx);
                         entity.update(cx, |this, cx| {
                             this.pref_theme_choice = ThemeChoice::Dark;
+                            crate::prefs::save_theme(ThemeChoice::Dark);
                             cx.notify();
                         });
                     }

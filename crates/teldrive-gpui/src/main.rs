@@ -5,6 +5,7 @@
 
 mod assets;
 mod format;
+mod prefs;
 mod preview;
 mod queries;
 mod router;
@@ -62,9 +63,11 @@ pub enum LoginStep {
     Password,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ThemeChoice {
     System,
+    #[default]
     Light,
     Dark,
 }
@@ -197,7 +200,7 @@ impl TeldriveApp {
     fn new(
         initial_route: TeldriveRoute,
         start_demo: bool,
-        start_dark: bool,
+        initial_theme_choice: ThemeChoice,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -396,11 +399,7 @@ impl TeldriveApp {
             tasks_search_input,
             settings_created_key_secret: None,
             demo_users,
-            pref_theme_choice: if start_dark {
-                ThemeChoice::Dark
-            } else {
-                ThemeChoice::Light
-            },
+            pref_theme_choice: initial_theme_choice,
             pref_locale: "en",
             pref_thumbnails: true,
             pref_thumbnail_width: 208.0,
@@ -1916,9 +1915,18 @@ impl Render for TeldriveApp {
                     .justify_center()
                     .cursor_pointer()
                     .hover(move |s| s.bg(default_hover_bg))
-                    .on_click(move |_, _, cx| {
-                        theme::apply_teldrive_theme(!is_dark, cx);
-                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let next_dark = !is_dark;
+                        let next_choice = if next_dark {
+                            ThemeChoice::Dark
+                        } else {
+                            ThemeChoice::Light
+                        };
+                        theme::apply_teldrive_theme(next_dark, cx);
+                        this.pref_theme_choice = next_choice;
+                        prefs::save_theme(next_choice);
+                        cx.notify();
+                    }))
                     .child(icon_svg(
                         if is_dark { icons::SUN } else { icons::MOON },
                         16.0,
@@ -2846,7 +2854,17 @@ fn toolbar_icon_btn(
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let start_dark = args.iter().any(|a| a == "--dark");
+    let saved_prefs = prefs::load();
+    let cli_dark = args.iter().any(|a| a == "--dark");
+    let cli_light = args.iter().any(|a| a == "--light");
+    let initial_theme_choice = if cli_dark {
+        ThemeChoice::Dark
+    } else if cli_light {
+        ThemeChoice::Light
+    } else {
+        saved_prefs.theme
+    };
+    let start_dark = matches!(initial_theme_choice, ThemeChoice::Dark);
     let start_demo = args.iter().any(|a| a == "--demo");
     let initial_route = args
         .iter()
@@ -2901,7 +2919,7 @@ fn main() {
                     let mut app = TeldriveApp::new(
                         initial_route.clone(),
                         start_demo,
-                        start_dark,
+                        initial_theme_choice,
                         window,
                         cx,
                     );
