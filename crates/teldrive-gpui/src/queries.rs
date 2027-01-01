@@ -1676,6 +1676,18 @@ pub async fn create_share_direct(
     .await
 }
 
+/// Direct async server-side background upload import (`POST /v1/uploads/imports`).
+pub async fn create_upload_import_direct(
+    api: TeldriveApi,
+    body: teldrive_api::types::UploadImportRequest,
+) -> Result<teldrive_api::types::Job, ApiError> {
+    api.call_with_refresh(|client| {
+        let body = body.clone();
+        async move { client.create_upload_import(&body).await }
+    })
+    .await
+}
+
 /// Direct async user search for resolving `@username` to Telegram `user_id` when granting access.
 pub async fn search_users_direct(
     api: TeldriveApi,

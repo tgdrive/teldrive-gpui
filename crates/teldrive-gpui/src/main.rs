@@ -29,9 +29,9 @@ use gpui::{
 use gpui_base::{Scrollbar, ScrollbarMode};
 use gpui_tanstack::{QueryClient, RouteTransition, Router};
 use heroui_components::{
-    ActiveHeroTheme as _, Avatar, Button, Checkbox, HeroSize, Input, InputState, Kbd, Label, Modal,
-    Oklch, PopoverCard, Separator, Sizable as _, Switch, ThemeMode, ToastId, ToastOptions,
-    ToastPosition, Toaster, ToasterState,
+    ActiveHeroTheme as _, Avatar, Button, Checkbox, Disableable as _, HeroSize, Input, InputState, Kbd, Label, Modal,
+    NumberField, Oklch, PopoverCard, Separator, Sizable as _, Switch, ThemeMode, ToastId,
+    ToastOptions, ToastPosition, Toaster, ToasterState,
 };
 use teldrive_api::{
     TeldriveApi,
@@ -39,7 +39,8 @@ use teldrive_api::{
         FileKind, SharePermission, TelegramCodeVerifyRequest, TelegramCodeVerifyRequestCode,
         TelegramLoginStartRequest, TelegramLoginStartRequestPhoneNumber,
         TelegramPasswordVerifyRequest, TelegramPasswordVerifyRequestPassword,
-        TelegramQrLoginPollRequest,
+        TelegramQrLoginPollRequest, UploadImportRequest, UploadImportSource,
+        UploadImportSourceType,
     },
 };
 use uuid::Uuid;
@@ -102,6 +103,18 @@ pub enum ActiveModal {
         stack: Vec<(Option<Uuid>, String)>,
     },
     OpenShareLink,
+    BackgroundUpload,
+}
+
+#[derive(Clone)]
+pub struct BgUploadSourceDraft {
+    pub id: u64,
+    pub source_type: UploadImportSourceType,
+    pub location_input: Entity<InputState>,
+    pub dest_path_input: Entity<InputState>,
+    pub exclude_input: Entity<InputState>,
+    pub headers_input: Entity<InputState>,
+    pub options_expanded: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -218,6 +231,19 @@ pub struct TeldriveApp {
     pub public_share_password: Option<String>,
     pub public_share_loading: bool,
     pub public_share_error: Option<String>,
+    pub bg_upload_dest_input: Entity<InputState>,
+    pub bg_upload_sources: Vec<BgUploadSourceDraft>,
+    pub bg_upload_next_source_id: u64,
+    pub bg_upload_min_size_input: Entity<InputState>,
+    pub bg_upload_max_size_input: Entity<InputState>,
+    pub bg_upload_chunk_size_mib: f64,
+    pub bg_upload_part_concurrency: f64,
+    pub bg_upload_exclude_input: Entity<InputState>,
+    pub bg_upload_headers_input: Entity<InputState>,
+    pub bg_upload_encryption: bool,
+    pub bg_upload_advanced_open: bool,
+    pub bg_upload_submitting: bool,
+    pub bg_upload_error: Option<String>,
 }
 
 impl TeldriveApp {
@@ -261,6 +287,28 @@ impl TeldriveApp {
             cx.new(|cx| InputState::new(window, cx).placeholder("Paste /share/<token> URL or token…"));
         let public_share_password_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Share password (optional)…"));
+        let bg_upload_dest_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("/Movies/Incoming or a folder UUID")
+        });
+        let bg_upload_min_size_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("e.g. 10 MiB"));
+        let bg_upload_max_size_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("e.g. 20 GiB"));
+        let bg_upload_exclude_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("*.tmp, **/node_modules/**")
+        });
+        let bg_upload_headers_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Authorization: Bearer … (separate with ;)")
+        });
+        let initial_bg_source = BgUploadSourceDraft {
+            id: 1,
+            source_type: UploadImportSourceType::Local,
+            location_input: cx.new(|cx| InputState::new(window, cx).placeholder("/srv/media/photos")),
+            dest_path_input: cx.new(|cx| InputState::new(window, cx).placeholder("Optional relative subfolder")),
+            exclude_input: cx.new(|cx| InputState::new(window, cx).placeholder("*.tmp, **/.git/**")),
+            headers_input: cx.new(|cx| InputState::new(window, cx).placeholder("Authorization: Bearer … (separate with ;)")),
+            options_expanded: false,
+        };
         let server_url_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("https://teldrive.example.com")
         });
@@ -512,6 +560,19 @@ impl TeldriveApp {
             public_share_password: None,
             public_share_loading: false,
             public_share_error: None,
+            bg_upload_dest_input,
+            bg_upload_sources: vec![initial_bg_source],
+            bg_upload_next_source_id: 2,
+            bg_upload_min_size_input,
+            bg_upload_max_size_input,
+            bg_upload_chunk_size_mib: 512.0,
+            bg_upload_part_concurrency: 4.0,
+            bg_upload_exclude_input,
+            bg_upload_headers_input,
+            bg_upload_encryption: saved_prefs.upload_encrypt,
+            bg_upload_advanced_open: true,
+            bg_upload_submitting: false,
+            bg_upload_error: None,
         };
         if !start_demo && initial_route == TeldriveRoute::Login && app.api.has_session_cookies() {
             app.restore_persisted_session(cx);
@@ -1330,6 +1391,44 @@ impl TeldriveApp {
         cx.notify();
     }
 
+    pub fn new_bg_upload_source(&mut self, window: &mut Window, cx: &mut Context<Self>) -> BgUploadSourceDraft {
+        let id = self.bg_upload_next_source_id;
+        self.bg_upload_next_source_id = self.bg_upload_next_source_id.saturating_add(1);
+        BgUploadSourceDraft {
+            id,
+            source_type: UploadImportSourceType::Local,
+            location_input: cx.new(|cx| InputState::new(window, cx).placeholder("/srv/media/photos")),
+            dest_path_input: cx.new(|cx| InputState::new(window, cx).placeholder("Optional relative subfolder")),
+            exclude_input: cx.new(|cx| InputState::new(window, cx).placeholder("*.tmp, **/.git/**")),
+            headers_input: cx.new(|cx| InputState::new(window, cx).placeholder("Authorization: Bearer … (separate with ;)")),
+            options_expanded: false,
+        }
+    }
+
+    pub fn open_background_upload_modal(
+        &mut self,
+        current_path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dest = if current_path.trim().is_empty() {
+            "/".to_string()
+        } else {
+            current_path
+        };
+        self.bg_upload_dest_input
+            .update(cx, |input, cx| input.set_value(dest, window, cx));
+        self.bg_upload_encryption = self.pref_upload_encrypt;
+        self.bg_upload_error = None;
+        self.bg_upload_submitting = false;
+        if self.bg_upload_sources.is_empty() {
+            let src = self.new_bg_upload_source(window, cx);
+            self.bg_upload_sources.push(src);
+        }
+        self.active_modal = Some(ActiveModal::BackgroundUpload);
+        cx.notify();
+    }
+
     pub fn close_modal(&mut self, cx: &mut Context<Self>) {
         self.active_modal = None;
         self.share_created_url = None;
@@ -1337,6 +1436,8 @@ impl TeldriveApp {
         self.public_share_token = None;
         self.public_share_password = None;
         self.public_share_error = None;
+        self.bg_upload_error = None;
+        self.bg_upload_submitting = false;
         cx.notify();
     }
 
@@ -3774,6 +3875,689 @@ impl Render for TeldriveApp {
                                         .detach();
                                     });
                                 }
+                            }),
+                    )
+                    .into_any_element()
+            }
+            ActiveModal::BackgroundUpload => {
+                let entity_add = entity.clone();
+                let entity_submit = entity.clone();
+                let entity_close = entity.clone();
+                let entity_adv = entity.clone();
+                let entity_enc = entity.clone();
+                let entity_chunk = entity.clone();
+                let entity_parts = entity.clone();
+                let sources_snapshot = self.bg_upload_sources.clone();
+                let single_source = sources_snapshot.len() <= 1;
+                let submitting = self.bg_upload_submitting;
+                let adv_open = self.bg_upload_advanced_open;
+                let encryption = self.bg_upload_encryption;
+                let chunk_mib = self.bg_upload_chunk_size_mib;
+                let part_conc = self.bg_upload_part_concurrency;
+                let bg_err = self.bg_upload_error.clone();
+
+                let mut sources_col = div().flex().flex_col().gap(px(10.0));
+                for (idx, src) in sources_snapshot.iter().enumerate() {
+                    let sid = src.id;
+                    let is_local = src.source_type == UploadImportSourceType::Local;
+                    let expanded = src.options_expanded;
+                    let entity_rm = entity.clone();
+                    let entity_local = entity.clone();
+                    let entity_http = entity.clone();
+                    let entity_opts = entity.clone();
+
+                    sources_col = sources_col.child(
+                        div()
+                            .rounded(px(12.0))
+                            .border_1()
+                            .border_color(c.border)
+                            .bg(c.surface_secondary)
+                            .p(px(12.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(1.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.0))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(c.muted)
+                                                    .child(format!("SOURCE {}", idx + 1)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.0))
+                                                    .text_color(c.muted)
+                                                    .child(if is_local {
+                                                        "Server-local path or directory"
+                                                    } else {
+                                                        "Direct HTTP/HTTPS URL"
+                                                    }),
+                                            ),
+                                    )
+                                    .child(
+                                        Button::new(SharedString::from(format!("bg-src-rm-{sid}")))
+                                            .label("Remove")
+                                            .ghost()
+                                            .with_size(HeroSize::Sm)
+                                            .disabled(single_source || submitting)
+                                            .on_click(move |_, _, cx| {
+                                                entity_rm.update(cx, |this, cx| {
+                                                    if this.bg_upload_sources.len() > 1 {
+                                                        this.bg_upload_sources
+                                                            .retain(|s| s.id != sid);
+                                                        cx.notify();
+                                                    }
+                                                });
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .gap(px(6.0))
+                                    .child(
+                                        Button::new(SharedString::from(format!(
+                                            "bg-src-local-{sid}"
+                                        )))
+                                        .label("Local path")
+                                        .with_size(HeroSize::Sm)
+                                        .when(is_local, |b| b.secondary())
+                                        .when(!is_local, |b| b.ghost())
+                                        .on_click(move |_, window, cx| {
+                                            entity_local.update(cx, |this, cx| {
+                                                if let Some(s) = this
+                                                    .bg_upload_sources
+                                                    .iter_mut()
+                                                    .find(|s| s.id == sid)
+                                                {
+                                                    if s.source_type != UploadImportSourceType::Local {
+                                                        s.source_type = UploadImportSourceType::Local;
+                                                        s.location_input.update(cx, |inp, cx| {
+                                                            inp.set_value("", window, cx);
+                                                        });
+                                                    }
+                                                    cx.notify();
+                                                }
+                                            });
+                                        }),
+                                    )
+                                    .child(
+                                        Button::new(SharedString::from(format!(
+                                            "bg-src-http-{sid}"
+                                        )))
+                                        .label("HTTP URL")
+                                        .with_size(HeroSize::Sm)
+                                        .when(!is_local, |b| b.secondary())
+                                        .when(is_local, |b| b.ghost())
+                                        .on_click(move |_, window, cx| {
+                                            entity_http.update(cx, |this, cx| {
+                                                if let Some(s) = this
+                                                    .bg_upload_sources
+                                                    .iter_mut()
+                                                    .find(|s| s.id == sid)
+                                                {
+                                                    if s.source_type != UploadImportSourceType::Http {
+                                                        s.source_type = UploadImportSourceType::Http;
+                                                        s.location_input.update(cx, |inp, cx| {
+                                                            inp.set_value("", window, cx);
+                                                        });
+                                                    }
+                                                    cx.notify();
+                                                }
+                                            });
+                                        }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(4.0))
+                                            .child(Label::new(if is_local {
+                                                "Server path"
+                                            } else {
+                                                "HTTP URL"
+                                            }))
+                                            .child(Input::new(&src.location_input)),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(190.0))
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(4.0))
+                                            .child(Label::new("Relative dest path"))
+                                            .child(Input::new(&src.dest_path_input)),
+                                    ),
+                            )
+                            .child(
+                                Button::new(SharedString::from(format!("bg-src-opts-{sid}")))
+                                    .label(if expanded {
+                                        "Hide source options"
+                                    } else {
+                                        "Source options (exclusions / headers)"
+                                    })
+                                    .ghost()
+                                    .with_size(HeroSize::Sm)
+                                    .on_click(move |_, _, cx| {
+                                        entity_opts.update(cx, |this, cx| {
+                                            if let Some(s) = this
+                                                .bg_upload_sources
+                                                .iter_mut()
+                                                .find(|s| s.id == sid)
+                                            {
+                                                s.options_expanded = !s.options_expanded;
+                                                cx.notify();
+                                            }
+                                        });
+                                    }),
+                            )
+                            .when(expanded, |box_el| {
+                                box_el.child(
+                                    div()
+                                        .pt(px(6.0))
+                                        .border_t_1()
+                                        .border_color(c.border)
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(8.0))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(4.0))
+                                                .child(Label::new("Exclude patterns (comma-separated)"))
+                                                .child(Input::new(&src.exclude_input)),
+                                        )
+                                        .when(!is_local, |d| {
+                                            d.child(
+                                                div()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap(px(4.0))
+                                                    .child(Label::new(
+                                                        "HTTP headers (Name: Value; …)",
+                                                    ))
+                                                    .child(Input::new(&src.headers_input)),
+                                            )
+                                        }),
+                                )
+                            }),
+                    );
+                }
+
+                Modal::new("Background upload")
+                    .description("Queue server-local paths, folders, or HTTP URLs for server-side background import.")
+                    .on_close({
+                        let entity = entity.clone();
+                        move |_, _, cx| entity.update(cx, |this, cx| {
+                            if !this.bg_upload_submitting {
+                                this.close_modal(cx);
+                            }
+                        })
+                    })
+                    .child(
+                        div()
+                            .id("bg-upload-modal-scroll")
+                            .max_h(px(480.0))
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .gap(px(12.0))
+                            .pr(px(4.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(4.0))
+                                    .child(Label::new("Destination folder"))
+                                    .child(Input::new(&self.bg_upload_dest_input))
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .text_color(c.muted)
+                                            .child("Absolute drive path (e.g. /Movies/Incoming) or folder UUID."),
+                                    ),
+                            )
+                            .child(sources_col)
+                            .child(
+                                Button::new("bg-upload-add-source")
+                                    .label("+ Add source")
+                                    .secondary()
+                                    .with_size(HeroSize::Sm)
+                                    .disabled(submitting)
+                                    .on_click(move |_, window, cx| {
+                                        entity_add.update(cx, |this, cx| {
+                                            let next = this.new_bg_upload_source(window, cx);
+                                            this.bg_upload_sources.push(next);
+                                            cx.notify();
+                                        });
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .rounded(px(12.0))
+                                    .border_1()
+                                    .border_color(c.border)
+                                    .p(px(10.0))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(10.0))
+                                    .child(
+                                        Button::new("bg-upload-adv-toggle")
+                                            .label(if adv_open {
+                                                "Hide advanced settings"
+                                            } else {
+                                                "Show advanced settings"
+                                            })
+                                            .ghost()
+                                            .with_size(HeroSize::Sm)
+                                            .on_click(move |_, _, cx| {
+                                                entity_adv.update(cx, |this, cx| {
+                                                    this.bg_upload_advanced_open =
+                                                        !this.bg_upload_advanced_open;
+                                                    cx.notify();
+                                                });
+                                            }),
+                                    )
+                                    .when(adv_open, |adv| {
+                                        adv.child(
+                                            div()
+                                                .flex()
+                                                .flex_row()
+                                                .gap(px(8.0))
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap(px(4.0))
+                                                        .child(Label::new("Min size"))
+                                                        .child(Input::new(
+                                                            &self.bg_upload_min_size_input,
+                                                        )),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap(px(4.0))
+                                                        .child(Label::new("Max size"))
+                                                        .child(Input::new(
+                                                            &self.bg_upload_max_size_input,
+                                                        )),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_row()
+                                                .gap(px(12.0))
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap(px(4.0))
+                                                        .child(Label::new("Chunk size (MiB)"))
+                                                        .child(
+                                                            NumberField::new(
+                                                                "bg-upload-chunk-mib",
+                                                                chunk_mib,
+                                                            )
+                                                            .min(64.0)
+                                                            .max(2000.0)
+                                                            .step(64.0)
+                                                            .on_change(move |val, _, cx| {
+                                                                entity_chunk.update(
+                                                                    cx,
+                                                                    |this, cx| {
+                                                                        this.bg_upload_chunk_size_mib =
+                                                                            val.clamp(64.0, 2000.0);
+                                                                        cx.notify();
+                                                                    },
+                                                                );
+                                                            }),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap(px(4.0))
+                                                        .child(Label::new("Part concurrency"))
+                                                        .child(
+                                                            NumberField::new(
+                                                                "bg-upload-part-conc",
+                                                                part_conc,
+                                                            )
+                                                            .min(1.0)
+                                                            .max(16.0)
+                                                            .step(1.0)
+                                                            .on_change(move |val, _, cx| {
+                                                                entity_parts.update(
+                                                                    cx,
+                                                                    |this, cx| {
+                                                                        this.bg_upload_part_concurrency =
+                                                                            val.clamp(1.0, 16.0);
+                                                                        cx.notify();
+                                                                    },
+                                                                );
+                                                            }),
+                                                        ),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(4.0))
+                                                .child(Label::new(
+                                                    "Batch exclusions (comma-separated)",
+                                                ))
+                                                .child(Input::new(&self.bg_upload_exclude_input)),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(4.0))
+                                                .child(Label::new(
+                                                    "Default HTTP headers (Name: Value; …)",
+                                                ))
+                                                .child(Input::new(&self.bg_upload_headers_input)),
+                                        )
+                                        .child(
+                                            Switch::new("bg-upload-encrypt")
+                                                .checked(encryption)
+                                                .label("Encrypt uploaded files")
+                                                .on_change(move |checked, _, cx| {
+                                                    entity_enc.update(cx, |this, cx| {
+                                                        this.bg_upload_encryption = *checked;
+                                                        cx.notify();
+                                                    });
+                                                }),
+                                        )
+                                    }),
+                            )
+                            .when_some(bg_err, |d, err| {
+                                d.child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(c.danger)
+                                        .child(err),
+                                )
+                            }),
+                    )
+                    .footer_child(
+                        Button::new("bg-upload-cancel")
+                            .label("Cancel")
+                            .ghost()
+                            .disabled(submitting)
+                            .on_click(move |_, _, cx| {
+                                entity_close.update(cx, |this, cx| this.close_modal(cx));
+                            }),
+                    )
+                    .footer_child(
+                        Button::new("bg-upload-submit")
+                            .label(if submitting {
+                                "Queueing…"
+                            } else {
+                                "Queue upload"
+                            })
+                            .primary()
+                            .disabled(submitting)
+                            .on_click(move |_, _, cx| {
+                                entity_submit.update(cx, |this, cx| {
+                                    let dest = this
+                                        .bg_upload_dest_input
+                                        .read(cx)
+                                        .value()
+                                        .trim()
+                                        .to_string();
+                                    if dest.is_empty() {
+                                        this.bg_upload_error =
+                                            Some("Destination is required.".to_string());
+                                        cx.notify();
+                                        return;
+                                    }
+                                    if !dest.starts_with('/') && Uuid::parse_str(&dest).is_err() {
+                                        this.bg_upload_error = Some(
+                                            "Destination must be an absolute path starting with / or a folder UUID."
+                                                .to_string(),
+                                        );
+                                        cx.notify();
+                                        return;
+                                    }
+
+                                    let parse_list = |raw: &str| -> Vec<String> {
+                                        raw.split(|ch| ch == '\n' || ch == '\r' || ch == ',')
+                                            .map(|s| s.trim().to_string())
+                                            .filter(|s| !s.is_empty())
+                                            .collect()
+                                    };
+                                    let parse_headers =
+                                        |raw: &str| -> Result<HashMap<String, String>, String> {
+                                            let mut map = HashMap::new();
+                                            for entry in raw.split(|ch| ch == '\n' || ch == '\r' || ch == ';') {
+                                                let line = entry.trim();
+                                                if line.is_empty() {
+                                                    continue;
+                                                }
+                                                let Some((k, v)) = line.split_once(':') else {
+                                                    return Err(format!(
+                                                        "Invalid header '{line}' (expected Name: Value)."
+                                                    ));
+                                                };
+                                                let k = k.trim();
+                                                let v = v.trim();
+                                                if k.is_empty() || v.is_empty() {
+                                                    return Err(format!(
+                                                        "Invalid header '{line}' (expected Name: Value)."
+                                                    ));
+                                                }
+                                                map.insert(k.to_string(), v.to_string());
+                                            }
+                                            Ok(map)
+                                        };
+
+                                    let mut body_sources = Vec::with_capacity(this.bg_upload_sources.len());
+                                    for (idx, src) in this.bg_upload_sources.iter().enumerate() {
+                                        let loc = src.location_input.read(cx).value().trim().to_string();
+                                        if loc.is_empty() {
+                                            this.bg_upload_error = Some(format!(
+                                                "Source {} location is required.",
+                                                idx + 1
+                                            ));
+                                            cx.notify();
+                                            return;
+                                        }
+                                        match src.source_type {
+                                            UploadImportSourceType::Local => {
+                                                if !loc.starts_with('/') {
+                                                    this.bg_upload_error = Some(format!(
+                                                        "Source {} local path must be absolute (start with /).",
+                                                        idx + 1
+                                                    ));
+                                                    cx.notify();
+                                                    return;
+                                                }
+                                            }
+                                            UploadImportSourceType::Http => {
+                                                if !(loc.starts_with("http://")
+                                                    || loc.starts_with("https://"))
+                                                {
+                                                    this.bg_upload_error = Some(format!(
+                                                        "Source {} must be a valid http:// or https:// URL.",
+                                                        idx + 1
+                                                    ));
+                                                    cx.notify();
+                                                    return;
+                                                }
+                                            }
+                                        }
+                                        let rel_dest = src
+                                            .dest_path_input
+                                            .read(cx)
+                                            .value()
+                                            .trim()
+                                            .to_string();
+                                        if rel_dest.starts_with('/')
+                                            || rel_dest.split('/').any(|seg| seg == "..")
+                                        {
+                                            this.bg_upload_error = Some(format!(
+                                                "Source {} destination path must be relative without '..'.",
+                                                idx + 1
+                                            ));
+                                            cx.notify();
+                                            return;
+                                        }
+                                        let src_headers = match parse_headers(
+                                            &src.headers_input.read(cx).value(),
+                                        ) {
+                                            Ok(h) => h,
+                                            Err(e) => {
+                                                this.bg_upload_error = Some(e);
+                                                cx.notify();
+                                                return;
+                                            }
+                                        };
+                                        let src_exclude =
+                                            parse_list(&src.exclude_input.read(cx).value());
+                                        body_sources.push(UploadImportSource {
+                                            type_: src.source_type,
+                                            path: (src.source_type
+                                                == UploadImportSourceType::Local)
+                                                .then_some(loc.clone()),
+                                            url: (src.source_type == UploadImportSourceType::Http)
+                                                .then_some(loc),
+                                            destination_path: (!rel_dest.is_empty())
+                                                .then_some(rel_dest),
+                                            exclude: src_exclude,
+                                            headers: src_headers,
+                                        });
+                                    }
+
+                                    let default_headers = match parse_headers(
+                                        &this.bg_upload_headers_input.read(cx).value(),
+                                    ) {
+                                        Ok(h) => h,
+                                        Err(e) => {
+                                            this.bg_upload_error = Some(e);
+                                            cx.notify();
+                                            return;
+                                        }
+                                    };
+                                    let batch_exclude =
+                                        parse_list(&this.bg_upload_exclude_input.read(cx).value());
+                                    let min_raw = this
+                                        .bg_upload_min_size_input
+                                        .read(cx)
+                                        .value()
+                                        .trim()
+                                        .to_string();
+                                    let max_raw = this
+                                        .bg_upload_max_size_input
+                                        .read(cx)
+                                        .value()
+                                        .trim()
+                                        .to_string();
+                                    let chunk_bytes = (this
+                                        .bg_upload_chunk_size_mib
+                                        .clamp(64.0, 2000.0)
+                                        as i64)
+                                        * 1024
+                                        * 1024;
+                                    let part_conc = std::num::NonZeroU32::new(
+                                        this.bg_upload_part_concurrency.clamp(1.0, 16.0) as u32,
+                                    )
+                                    .unwrap_or(std::num::NonZeroU32::MIN);
+
+                                    let req = UploadImportRequest {
+                                        destination: dest,
+                                        sources: body_sources,
+                                        headers: default_headers,
+                                        exclude: batch_exclude,
+                                        min_size: (!min_raw.is_empty()).then_some(min_raw),
+                                        max_size: (!max_raw.is_empty()).then_some(max_raw),
+                                        part_concurrency: part_conc,
+                                        chunk_size: chunk_bytes,
+                                        encryption: this.bg_upload_encryption,
+                                    };
+
+                                    let api = this.api.clone();
+                                    let qc = this.query_client.clone();
+                                    this.bg_upload_submitting = true;
+                                    this.bg_upload_error = None;
+                                    cx.notify();
+
+                                    cx.spawn(async move |this, cx| {
+                                        let res = gpui_tanstack::tokio_runtime()
+                                            .spawn(async move {
+                                                queries::create_upload_import_direct(api, req).await
+                                            })
+                                            .await;
+                                        let _ = this.update(cx, |app, cx| {
+                                            app.bg_upload_submitting = false;
+                                            match res {
+                                                Ok(Ok(_job)) => {
+                                                    qc.update(cx, |qc, cx| {
+                                                        qc.invalidate_prefix(&["tasks"], cx);
+                                                        qc.invalidate_prefix(&["files"], cx);
+                                                    });
+                                                    app.close_modal(cx);
+                                                    app.set_toast(
+                                                        "Background upload queued — track progress in Tasks",
+                                                        cx,
+                                                    );
+                                                }
+                                                Ok(Err(err)) => {
+                                                    app.bg_upload_error = Some(err.message.clone());
+                                                    app.set_toast(
+                                                        format!(
+                                                            "Failed to queue background upload: {}",
+                                                            err.message
+                                                        ),
+                                                        cx,
+                                                    );
+                                                    cx.notify();
+                                                }
+                                                Err(err) => {
+                                                    let msg = err.to_string();
+                                                    app.bg_upload_error = Some(msg.clone());
+                                                    app.set_toast(
+                                                        format!(
+                                                            "Failed to queue background upload: {msg}"
+                                                        ),
+                                                        cx,
+                                                    );
+                                                    cx.notify();
+                                                }
+                                            }
+                                        });
+                                    })
+                                    .detach();
+                                });
                             }),
                     )
                     .into_any_element()

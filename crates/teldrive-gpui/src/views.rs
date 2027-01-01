@@ -993,7 +993,16 @@ fn render_file_browser_card(
                     .on_click({
                         let entity = entity.clone();
                         let parent_id = search.parent_id;
-                        move |_, _, cx| {
+                        let current_path = search.path.clone();
+                        move |_, window, cx| {
+                            if id == "upload-bg" {
+                                let dest = current_path.clone();
+                                entity.update(cx, |this, cx| {
+                                    this.upload_menu_open = false;
+                                    this.open_background_upload_modal(dest, window, cx);
+                                });
+                                return;
+                            }
                             let is_folder = id == "upload-folder";
                             let prompt = cx.prompt_for_paths(gpui::PathPromptOptions {
                                 files: !is_folder,
