@@ -5,6 +5,7 @@
 
 mod assets;
 mod format;
+mod preview;
 mod queries;
 mod router;
 mod settings_view;
@@ -177,6 +178,11 @@ pub struct TeldriveApp {
     pub share_expiry_days: u32,
     pub share_created_url: Option<String>,
     pub toaster: Entity<ToasterState>,
+    pub preview: Option<preview::PreviewState>,
+    pub preview_media_loop_active: bool,
+    pub preview_find_input: Entity<InputState>,
+    pub pdf_password_input: Entity<InputState>,
+    pub pdf_page_input: Entity<InputState>,
 }
 
 impl TeldriveApp {
@@ -244,6 +250,12 @@ impl TeldriveApp {
             InputState::new(window, cx)
                 .placeholder("Search tasks by ID, type, queue, or message…")
         });
+        let preview_find_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Find in file…"));
+        let pdf_password_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Document password…"));
+        let pdf_page_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Page"));
 
         if start_demo {
             query_client.update(cx, |qc, cx| queries::seed_demo_cache(qc, cx));
@@ -254,6 +266,14 @@ impl TeldriveApp {
         cx.observe(&router, |_, _, cx| cx.notify()).detach();
         cx.observe(&settings_users_search, |_, _, cx| cx.notify()).detach();
         cx.observe(&tasks_search_input, |_, _, cx| cx.notify()).detach();
+        cx.observe(&preview_find_input, |this, input, cx| {
+            let text = input.read(cx).value().to_string();
+            if let Some(ref mut p) = this.preview {
+                p.code.set_find_query(text);
+                cx.notify();
+            }
+        })
+        .detach();
         cx.observe(&search_input, |this, input, cx| {
             let text = input.read(cx).value().to_string();
             let current = this.router.read(cx).current().clone();
@@ -412,6 +432,11 @@ impl TeldriveApp {
             share_expiry_days: 7,
             share_created_url: None,
             toaster,
+            preview: None,
+            preview_media_loop_active: false,
+            preview_find_input,
+            pdf_password_input,
+            pdf_page_input,
         };
         if !start_demo && initial_route == TeldriveRoute::Login && app.api.has_session_cookies() {
             app.restore_persisted_session(cx);
@@ -2623,6 +2648,7 @@ impl Render for TeldriveApp {
         });
 
         let toaster_el = self.build_toaster(is_dark);
+        let preview_overlay = preview::render_preview_overlay(self, window, cx);
 
         let any_popover_open = self.sort_menu_open
             || self.upload_menu_open
@@ -2671,6 +2697,9 @@ impl Render for TeldriveApp {
             .on_action(cx.listener(Self::on_close_overlay))
             .on_action(cx.listener(Self::on_navigate_up))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if preview::handle_preview_key_down(this, event, window, cx) {
+                    return;
+                }
                 if event.keystroke.key == "escape" {
                     this.on_close_overlay(&CloseOverlay, window, cx);
                 }
@@ -2693,6 +2722,7 @@ impl Render for TeldriveApp {
             .when_some(popover_dismiss_backdrop, |d, b| d.child(b))
             .when_some(mobile_drawer, |d, m| d.child(m))
             .when_some(modal_el, |d, m| d.child(m))
+            .when_some(preview_overlay, |d, p| d.child(p))
             .child(toaster_el)
             .into_any_element()
     }

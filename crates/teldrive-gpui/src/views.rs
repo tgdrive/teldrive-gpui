@@ -1304,6 +1304,20 @@ fn render_file_browser_card(
             .child(render_file_browser_empty_state(empty_title, empty_hint, cx))
             .into_any_element();
     }
+    let preview_items: Vec<crate::preview::PreviewItem> = items
+        .iter()
+        .filter_map(|f| {
+            crate::preview::classify_file(&f.name, f.mime_type.as_deref(), f.kind).map(|kind| {
+                crate::preview::PreviewItem {
+                    id: f.id,
+                    name: f.name.clone(),
+                    mime_type: f.mime_type.clone(),
+                    size: f.size,
+                    kind,
+                }
+            })
+        })
+        .collect();
 
     if search.view == FileViewMode::Grid {
         let mut grid = div()
@@ -1376,6 +1390,7 @@ fn render_file_browser_card(
                         let id_s = id_str.clone();
                         let fname = file_name.clone();
                         let next = search.clone();
+                        let preview_items = preview_items.clone();
                         move |_, _, cx| {
                             entity.update(cx, |this, cx| {
                                 if let Some(ref path) = folder_target {
@@ -1394,6 +1409,10 @@ fn render_file_browser_card(
                                         route_next.secondary_parent_id = Some(file_id);
                                         this.navigate(TeldriveRoute::Files(route_next), true, cx);
                                     }
+                                } else if let Some(p_idx) =
+                                    preview_items.iter().position(|p| p.id == file_id)
+                                {
+                                    this.open_preview(preview_items.clone(), p_idx, cx);
                                 } else {
                                     this.toggle_select_entry(
                                         id_s.clone(),
@@ -1575,6 +1594,7 @@ fn render_file_browser_card(
                             let id_s = id_str.clone();
                             let fname = file_name.clone();
                             let next = search.clone();
+                            let preview_items = preview_items.clone();
                             move |_, _, cx| {
                                 entity.update(cx, |this, cx| {
                                     if let Some(ref path) = folder_target {
@@ -1601,6 +1621,10 @@ fn render_file_browser_card(
                                                 cx,
                                             );
                                         }
+                                    } else if let Some(p_idx) =
+                                        preview_items.iter().position(|p| p.id == file_id)
+                                    {
+                                        this.open_preview(preview_items.clone(), p_idx, cx);
                                     } else {
                                         this.toggle_select_entry(
                                             id_s.clone(),

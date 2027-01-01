@@ -17,3 +17,6 @@ chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
+image.workspace = true
+libloading.workspace = true
+smallvec.workspace = true

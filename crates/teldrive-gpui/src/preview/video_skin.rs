@@ -1,0 +1,1408 @@
+//! Exact GPUI port of Teldrive's `@videojs/react` v10 skin (`video-skin.tsx`) backed by `libmpv`.
+//!
+//! Includes:
+//! - Buffering indicator & error dialog overlay
+//! - Center playback feedback & click (play/pause) + double-click (fullscreen) gestures
+//! - Bottom gradient control bar with auto-hide on inactivity
+//! - Interactive `TimeSlider` (track, buffer range, accent fill, thumb, click-to-seek)
+//! - Left cluster: Play/Pause/Restart, `-10s`, `+10s`, Mute/Volume with hover vertical `VolumePopover`, `Time.Value` (click to toggle remaining time)
+//! - Right cluster: Captions (`CC`), Settings `Menu` popover (Audio tracks, Speed radio group, Subtitles + Caption Styles synced to `libmpv`), Loop, Fullscreen
+//! - Right-click `ContextMenu` (Play/Pause, Loop, Mute, Copy stream URL)
+
+use std::time::{Duration, Instant};
+
+use gpui::{
+    AnyElement, ClipboardItem, Context, FontWeight, ImageSource, InteractiveElement as _,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement,
+    SharedString, StatefulInteractiveElement as _, Styled, StyledImage as _, Window, div, img,
+    prelude::FluentBuilder as _, px, relative,
+};
+use heroui_components::ActiveHeroTheme as _;
+
+use crate::TeldriveApp;
+use crate::assets::{icon_svg, icons};
+use crate::preview::mpv::{CaptionStyleConfig, MpvEngine, MpvSnapshot};
+
+pub const PLAYBACK_RATES: &[f64] = &[0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsSubmenu {
+    Root,
+    Audio,
+    Speed,
+    Subtitles,
+    CaptionStyle,
+}
+
+pub struct VideoPlayerState {
+    pub engine: Option<MpvEngine>,
+    pub snapshot: MpvSnapshot,
+    pub stream_url: String,
+    pub error: Option<String>,
+    pub show_remaining: bool,
+    pub volume_popover_open: bool,
+    pub settings_menu: Option<SettingsSubmenu>,
+    pub context_menu_pos: Option<(f32, f32)>,
+    pub last_activity: Instant,
+    pub controls_hovered: bool,
+    pub last_click_at: Option<Instant>,
+    pub caption_delay: f64,
+    pub caption_pos: i64,
+    pub last_sid: Option<i64>,
+}
+
+impl Default for VideoPlayerState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl VideoPlayerState {
+    pub fn new() -> Self {
+        Self {
+            engine: None,
+            snapshot: MpvSnapshot::default(),
+            stream_url: String::new(),
+            error: None,
+            show_remaining: false,
+            volume_popover_open: false,
+            settings_menu: None,
+            context_menu_pos: None,
+            last_activity: Instant::now(),
+            controls_hovered: false,
+            last_click_at: None,
+            caption_delay: 0.0,
+            caption_pos: 0,
+            last_sid: None,
+        }
+    }
+
+    pub fn open_stream(
+        &mut self,
+        url: String,
+        cookie_header: Option<&str>,
+        audio_only: bool,
+        caption_cfg: &CaptionStyleConfig,
+    ) {
+        self.engine = None;
+        self.snapshot = MpvSnapshot::default();
+        self.stream_url = url.clone();
+        self.error = None;
+        self.settings_menu = None;
+        self.volume_popover_open = false;
+        self.context_menu_pos = None;
+        self.last_activity = Instant::now();
+
+        match MpvEngine::new(audio_only, cookie_header) {
+            Ok(mut engine) => {
+                engine.apply_caption_style(caption_cfg);
+                if let Err(err) = engine.load_url(&url) {
+                    self.error = Some(err);
+                } else {
+                    self.engine = Some(engine);
+                }
+            }
+            Err(err) => {
+                self.error = Some(err);
+            }
+        }
+    }
+
+    pub fn stop(&mut self) {
+        self.engine = None;
+        self.snapshot = MpvSnapshot::default();
+        self.settings_menu = None;
+        self.context_menu_pos = None;
+    }
+
+    pub fn tick(&mut self, target_w: u32, target_h: u32) {
+        if let Some(ref mut engine) = self.engine {
+            self.snapshot = engine.poll_snapshot();
+            if let Some(sid) = self.snapshot.active_sid {
+                self.last_sid = Some(sid);
+            }
+            let _ = engine.render_frame_if_needed(target_w, target_h);
+        }
+    }
+
+    pub fn touch(&mut self) {
+        self.last_activity = Instant::now();
+    }
+
+    pub fn controls_visible(&self) -> bool {
+        self.snapshot.paused
+            || self.snapshot.ended
+            || self.snapshot.buffering
+            || self.controls_hovered
+            || self.volume_popover_open
+            || self.settings_menu.is_some()
+            || self.last_activity.elapsed() < Duration::from_secs(3)
+    }
+
+    pub fn toggle_captions(&mut self) {
+        let Some(ref engine) = self.engine else {
+            return;
+        };
+        if self.snapshot.active_sid.is_some() {
+            self.last_sid = self.snapshot.active_sid;
+            engine.set_subtitle_track(None);
+        } else if let Some(sid) = self
+            .last_sid
+            .or_else(|| self.snapshot.subtitle_tracks.first().map(|t| t.id))
+        {
+            engine.set_subtitle_track(Some(sid));
+        }
+    }
+
+    pub fn step_speed(&mut self, delta: i32) {
+        let Some(ref engine) = self.engine else {
+            return;
+        };
+        let cur = self.snapshot.speed;
+        let idx = PLAYBACK_RATES
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| {
+                (*a - cur)
+                    .abs()
+                    .partial_cmp(&(*b - cur).abs())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .map(|(i, _)| i)
+            .unwrap_or(2);
+        let next_idx = (idx as i32 + delta).clamp(0, (PLAYBACK_RATES.len() - 1) as i32) as usize;
+        engine.set_speed(PLAYBACK_RATES[next_idx]);
+    }
+}
+
+pub fn format_media_time(seconds: f64) -> String {
+    if !seconds.is_finite() || seconds < 0.0 {
+        return "0:00".to_string();
+    }
+    let total = seconds.floor() as u64;
+    let h = total / 3600;
+    let m = (total % 3600) / 60;
+    let s = total % 60;
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+pub fn render_video_player(
+    app: &TeldriveApp,
+    window: &mut Window,
+    cx: &mut Context<TeldriveApp>,
+) -> AnyElement {
+    let c = cx.hero_theme().colors;
+    let entity = cx.entity().clone();
+    let Some(preview) = app.preview.as_ref() else {
+        return div().into_any_element();
+    };
+    let st = &preview.video;
+    let snap = &st.snapshot;
+    let visible = st.controls_visible();
+    let is_fullscreen = preview.fullscreen;
+
+    let vp = window.viewport_size();
+    let stage_w = (f32::from(vp.width) - if is_fullscreen { 0.0 } else { 48.0 }).max(480.0);
+
+    let glass_bg = gpui::hsla(0.0, 0.0, 0.06, 0.88);
+    let glass_border = gpui::hsla(0.0, 0.0, 1.0, 0.14);
+    let hover_bg = gpui::hsla(0.0, 0.0, 1.0, 0.14);
+    let fg = gpui::hsla(0.0, 0.0, 0.98, 1.0);
+    let muted = gpui::hsla(0.0, 0.0, 0.72, 1.0);
+    let track_bg = gpui::hsla(0.0, 0.0, 1.0, 0.22);
+    let buffer_bg = gpui::hsla(0.0, 0.0, 1.0, 0.42);
+
+    let progress_pct = if snap.duration > 0.0 {
+        (snap.time_pos / snap.duration).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    };
+    let buffer_pct = if snap.duration > 0.0 {
+        (snap.buffered_end / snap.duration).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    };
+
+    let time_display = if st.show_remaining && snap.duration > 0.0 {
+        format!(
+            "-{} / {}",
+            format_media_time((snap.duration - snap.time_pos).max(0.0)),
+            format_media_time(snap.duration)
+        )
+    } else {
+        format!(
+            "{} / {}",
+            format_media_time(snap.time_pos),
+            format_media_time(snap.duration)
+        )
+    };
+
+    let frame_opt = st.engine.as_ref().and_then(|e| e.current_frame());
+    let vol_pct = if snap.muted {
+        0.0
+    } else {
+        (snap.volume / 100.0).clamp(0.0, 1.0) as f32
+    };
+
+    // Main video stage
+    let mut stage = div()
+        .id("vjs-video-stage")
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .bg(gpui::hsla(0.0, 0.0, 0.03, 1.0))
+        .overflow_hidden()
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_mouse_move({
+            let entity = entity.clone();
+            move |_: &MouseMoveEvent, _, cx| {
+                entity.update(cx, |this, cx| {
+                    if let Some(ref mut p) = this.preview {
+                        let was_hidden = !p.video.controls_visible();
+                        p.video.touch();
+                        if was_hidden {
+                            cx.notify();
+                        }
+                    }
+                });
+            }
+        })
+        .on_mouse_down(MouseButton::Left, {
+            let entity = entity.clone();
+            move |_: &MouseDownEvent, _, cx| {
+                entity.update(cx, |this, cx| {
+                    if let Some(ref mut p) = this.preview {
+                        p.video.context_menu_pos = None;
+                        if p.video.settings_menu.is_some() {
+                            p.video.settings_menu = None;
+                            cx.notify();
+                            return;
+                        }
+                        let now = Instant::now();
+                        let is_double = p
+                            .video
+                            .last_click_at
+                            .map(|prev| now.duration_since(prev) < Duration::from_millis(300))
+                            .unwrap_or(false);
+                        p.video.last_click_at = Some(now);
+                        p.video.touch();
+                        if is_double {
+                            p.fullscreen = !p.fullscreen;
+                        } else if let Some(ref engine) = p.video.engine {
+                            if p.video.snapshot.ended {
+                                engine.seek_absolute(0.0);
+                                engine.set_paused(false);
+                            } else {
+                                engine.toggle_pause();
+                            }
+                        }
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .on_mouse_down(MouseButton::Right, {
+            let entity = entity.clone();
+            move |ev: &MouseDownEvent, _, cx| {
+                entity.update(cx, |this, cx| {
+                    if let Some(ref mut p) = this.preview {
+                        p.video.settings_menu = None;
+                        p.video.context_menu_pos =
+                            Some((f32::from(ev.position.x), f32::from(ev.position.y)));
+                        cx.notify();
+                    }
+                });
+            }
+        });
+
+    if let Some(rimg) = frame_opt {
+        stage = stage.child(
+            img(ImageSource::Render(rimg))
+                .size_full()
+                .object_fit(ObjectFit::Contain),
+        );
+    }
+
+    // Center Buffering Indicator
+    if snap.buffering && st.error.is_none() {
+        stage = stage.child(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .px(px(18.0))
+                        .py(px(10.0))
+                        .rounded_full()
+                        .bg(glass_bg)
+                        .border_1()
+                        .border_color(glass_border)
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(icon_svg(icons::ARROWS_ROTATE_RIGHT, 16.0, c.accent))
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(fg)
+                                .child("Buffering…"),
+                        ),
+                ),
+        );
+    }
+
+    // Center Play button when paused (Video.js v10 center controls)
+    if snap.paused && !snap.buffering && st.error.is_none() {
+        stage = stage.child(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .size(px(64.0))
+                        .rounded_full()
+                        .bg(gpui::hsla(0.0, 0.0, 0.08, 0.78))
+                        .border_1()
+                        .border_color(glass_border)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon_svg(
+                            if snap.ended {
+                                icons::RESTART_ALT
+                            } else {
+                                icons::PLAY
+                            },
+                            26.0,
+                            fg,
+                        )),
+                ),
+        );
+    }
+
+    // Error Dialog overlay
+    if let Some(ref err_msg) = st.error {
+        stage = stage.child(
+            div()
+                .absolute()
+                .inset_0()
+                .bg(gpui::hsla(0.0, 0.0, 0.0, 0.72))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .w(px(440.0))
+                        .p(px(20.0))
+                        .rounded(px(16.0))
+                        .bg(glass_bg)
+                        .border_1()
+                        .border_color(glass_border)
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .text_size(px(15.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(fg)
+                                .child("Video Playback Error"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .text_color(muted)
+                                .child(err_msg.clone()),
+                        ),
+                ),
+        );
+    }
+
+    // Bottom Video.js v10 Controls Bar
+    if visible && st.error.is_none() {
+        let scrubber_w = (stage_w - 36.0).max(200.0);
+        let duration_for_seek = snap.duration;
+        let slider = div()
+            .id("vjs-time-slider")
+            .w_full()
+            .h(px(20.0))
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, {
+                let entity = entity.clone();
+                move |ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    let click_x = f32::from(ev.position.x) - 18.0;
+                    let ratio = (click_x / scrubber_w).clamp(0.0, 1.0) as f64;
+                    if duration_for_seek > 0.0 {
+                        entity.update(cx, |this, cx| {
+                            if let Some(ref mut p) = this.preview
+                                && let Some(ref engine) = p.video.engine
+                            {
+                                engine.seek_absolute(duration_for_seek * ratio);
+                                p.video.touch();
+                                cx.notify();
+                            }
+                        });
+                    }
+                }
+            })
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .h(px(4.0))
+                    .rounded_full()
+                    .bg(track_bg)
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left_0()
+                            .w(relative(buffer_pct))
+                            .rounded_full()
+                            .bg(buffer_bg),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left_0()
+                            .w(relative(progress_pct))
+                            .rounded_full()
+                            .bg(c.accent),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(-4.0))
+                            .left(relative(progress_pct))
+                            .ml(px(-6.0))
+                            .size(px(12.0))
+                            .rounded_full()
+                            .bg(fg),
+                    ),
+            );
+
+        let captions_active = snap.active_sid.is_some();
+        let volume_popover = st.volume_popover_open.then(|| {
+            div()
+                .id("vjs-volume-popover")
+                .absolute()
+                .bottom(px(42.0))
+                .left(px(0.0))
+                .w(px(36.0))
+                .h(px(110.0))
+                .py(px(10.0))
+                .rounded(px(12.0))
+                .bg(glass_bg)
+                .border_1()
+                .border_color(glass_border)
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .on_mouse_down(MouseButton::Left, {
+                    let entity = entity.clone();
+                    move |ev: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        // Compute vertical ratio from bottom of viewport
+                        let vp_h = f32::from(window.viewport_size().height);
+                        let rel = ((vp_h - 68.0 - f32::from(ev.position.y)) / 86.0).clamp(0.0, 1.0);
+                        entity.update(cx, |this, cx| {
+                            if let Some(ref mut p) = this.preview
+                                && let Some(ref engine) = p.video.engine
+                            {
+                                engine.set_muted(false);
+                                engine.set_volume((rel * 100.0) as f64);
+                                p.video.touch();
+                                cx.notify();
+                            }
+                        });
+                    }
+                })
+                .child(
+                    div()
+                        .relative()
+                        .w(px(4.0))
+                        .h(px(86.0))
+                        .rounded_full()
+                        .bg(track_bg)
+                        .child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .left_0()
+                                .right_0()
+                                .h(relative(vol_pct))
+                                .rounded_full()
+                                .bg(c.accent),
+                        ),
+                )
+        });
+
+        let controls_bar = div()
+            .id("vjs-controls-bar")
+            .absolute()
+            .bottom_0()
+            .left_0()
+            .right_0()
+            .px(px(18.0))
+            .pt(px(28.0))
+            .pb(px(12.0))
+            .bg(gpui::hsla(0.0, 0.0, 0.03, 0.84))
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_hover({
+                let entity = entity.clone();
+                move |hovered, _, cx| {
+                    entity.update(cx, |this, cx| {
+                        if let Some(ref mut p) = this.preview {
+                            p.video.controls_hovered = *hovered;
+                            p.video.touch();
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .child(slider)
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        // Left cluster
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(4.0))
+                            .child(vjs_icon_btn(
+                                "vjs-play-btn",
+                                if snap.ended {
+                                    icons::RESTART_ALT
+                                } else if snap.paused {
+                                    icons::PLAY
+                                } else {
+                                    icons::PAUSE
+                                },
+                                fg,
+                                hover_bg,
+                                {
+                                    let entity = entity.clone();
+                                    let ended = snap.ended;
+                                    move |_, _, cx| {
+                                        entity.update(cx, |this, cx| {
+                                            if let Some(ref mut p) = this.preview
+                                                && let Some(ref engine) = p.video.engine
+                                            {
+                                                if ended {
+                                                    engine.seek_absolute(0.0);
+                                                    engine.set_paused(false);
+                                                } else {
+                                                    engine.toggle_pause();
+                                                }
+                                                p.video.touch();
+                                                cx.notify();
+                                            }
+                                        });
+                                    }
+                                },
+                            ))
+                            .child(vjs_text_btn("vjs-seek-back", "-10s", fg, hover_bg, {
+                                let entity = entity.clone();
+                                move |_, _, cx| {
+                                    entity.update(cx, |this, cx| {
+                                        if let Some(ref mut p) = this.preview
+                                            && let Some(ref engine) = p.video.engine
+                                        {
+                                            engine.seek_relative(-10.0);
+                                            p.video.touch();
+                                            cx.notify();
+                                        }
+                                    });
+                                }
+                            }))
+                            .child(vjs_text_btn("vjs-seek-fwd", "+10s", fg, hover_bg, {
+                                let entity = entity.clone();
+                                move |_, _, cx| {
+                                    entity.update(cx, |this, cx| {
+                                        if let Some(ref mut p) = this.preview
+                                            && let Some(ref engine) = p.video.engine
+                                        {
+                                            engine.seek_relative(10.0);
+                                            p.video.touch();
+                                            cx.notify();
+                                        }
+                                    });
+                                }
+                            }))
+                            .child(
+                                div()
+                                    .id("vjs-vol-wrap")
+                                    .relative()
+                                    .on_hover({
+                                        let entity = entity.clone();
+                                        move |hovered, _, cx| {
+                                            entity.update(cx, |this, cx| {
+                                                if let Some(ref mut p) = this.preview {
+                                                    p.video.volume_popover_open = *hovered;
+                                                    cx.notify();
+                                                }
+                                            });
+                                        }
+                                    })
+                                    .child(vjs_text_btn(
+                                        "vjs-mute-btn",
+                                        if snap.muted || snap.volume <= 0.1 {
+                                            "Muted"
+                                        } else {
+                                            "Vol"
+                                        },
+                                        if snap.muted { muted } else { fg },
+                                        hover_bg,
+                                        {
+                                            let entity = entity.clone();
+                                            let is_muted = snap.muted;
+                                            move |_, _, cx| {
+                                                entity.update(cx, |this, cx| {
+                                                    if let Some(ref mut p) = this.preview
+                                                        && let Some(ref engine) = p.video.engine
+                                                    {
+                                                        engine.set_muted(!is_muted);
+                                                        p.video.touch();
+                                                        cx.notify();
+                                                    }
+                                                });
+                                            }
+                                        },
+                                    ))
+                                    .when_some(volume_popover, |d, pop| d.child(pop)),
+                            )
+                            .child(
+                                div()
+                                    .id("vjs-time-value")
+                                    .px(px(8.0))
+                                    .h(px(30.0))
+                                    .rounded(px(8.0))
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(12.0))
+                                    .text_color(fg)
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(hover_bg))
+                                    .on_click({
+                                        let entity = entity.clone();
+                                        move |_, _, cx| {
+                                            entity.update(cx, |this, cx| {
+                                                if let Some(ref mut p) = this.preview {
+                                                    p.video.show_remaining =
+                                                        !p.video.show_remaining;
+                                                    cx.notify();
+                                                }
+                                            });
+                                        }
+                                    })
+                                    .child(time_display),
+                            ),
+                    )
+                    .child(
+                        // Right cluster
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(4.0))
+                            .child(vjs_text_btn(
+                                "vjs-cc-btn",
+                                "CC",
+                                if captions_active { c.accent } else { fg },
+                                hover_bg,
+                                {
+                                    let entity = entity.clone();
+                                    move |_, _, cx| {
+                                        entity.update(cx, |this, cx| {
+                                            if let Some(ref mut p) = this.preview {
+                                                p.video.toggle_captions();
+                                                p.video.touch();
+                                                cx.notify();
+                                            }
+                                        });
+                                    }
+                                },
+                            ))
+                            .child(vjs_icon_btn(
+                                "vjs-settings-btn",
+                                icons::GEAR,
+                                if st.settings_menu.is_some() {
+                                    c.accent
+                                } else {
+                                    fg
+                                },
+                                hover_bg,
+                                {
+                                    let entity = entity.clone();
+                                    move |_, _, cx| {
+                                        entity.update(cx, |this, cx| {
+                                            if let Some(ref mut p) = this.preview {
+                                                p.video.settings_menu =
+                                                    if p.video.settings_menu.is_some() {
+                                                        None
+                                                    } else {
+                                                        Some(SettingsSubmenu::Root)
+                                                    };
+                                                p.video.touch();
+                                                cx.notify();
+                                            }
+                                        });
+                                    }
+                                },
+                            ))
+                            .child(vjs_icon_btn(
+                                "vjs-fullscreen-btn",
+                                if is_fullscreen {
+                                    icons::CHEVRONS_COLLAPSE_UP_RIGHT
+                                } else {
+                                    icons::CHEVRONS_EXPAND_UP_RIGHT
+                                },
+                                fg,
+                                hover_bg,
+                                {
+                                    let entity = entity.clone();
+                                    move |_, _, cx| {
+                                        entity.update(cx, |this, cx| {
+                                            if let Some(ref mut p) = this.preview {
+                                                p.fullscreen = !p.fullscreen;
+                                                cx.notify();
+                                            }
+                                        });
+                                    }
+                                },
+                            )),
+                    ),
+            );
+
+        stage = stage.child(controls_bar);
+    }
+
+    // Settings Popover Menu (Audio / Speed / Subtitles / Caption Styles)
+    if let Some(submenu) = st.settings_menu {
+        stage = stage.child(render_settings_popover(
+            app,
+            submenu,
+            glass_bg,
+            glass_border,
+            hover_bg,
+            fg,
+            muted,
+            c.accent,
+            cx,
+        ));
+    }
+
+    // Right-click ContextMenu
+    if let Some((mx, my)) = st.context_menu_pos {
+        stage = stage.child(
+            div()
+                .id("vjs-context-menu")
+                .absolute()
+                .left(px((mx - 12.0).max(12.0)))
+                .top(px((my - 56.0).max(12.0)))
+                .w(px(196.0))
+                .p(px(6.0))
+                .rounded(px(12.0))
+                .bg(glass_bg)
+                .border_1()
+                .border_color(glass_border)
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(menu_row(
+                    "ctx-play",
+                    if snap.paused { "Play" } else { "Pause" },
+                    None,
+                    false,
+                    fg,
+                    muted,
+                    hover_bg,
+                    c.accent,
+                    {
+                        let entity = entity.clone();
+                        move |_, _, cx| {
+                            entity.update(cx, |this, cx| {
+                                if let Some(ref mut p) = this.preview {
+                                    if let Some(ref engine) = p.video.engine {
+                                        engine.toggle_pause();
+                                    }
+                                    p.video.context_menu_pos = None;
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    },
+                ))
+                .child(menu_row(
+                    "ctx-loop",
+                    "Loop",
+                    None,
+                    snap.looping,
+                    fg,
+                    muted,
+                    hover_bg,
+                    c.accent,
+                    {
+                        let entity = entity.clone();
+                        let next_loop = !snap.looping;
+                        move |_, _, cx| {
+                            entity.update(cx, |this, cx| {
+                                if let Some(ref mut p) = this.preview {
+                                    if let Some(ref engine) = p.video.engine {
+                                        engine.set_loop(next_loop);
+                                    }
+                                    p.video.context_menu_pos = None;
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    },
+                ))
+                .child(menu_row(
+                    "ctx-mute",
+                    if snap.muted { "Unmute" } else { "Mute" },
+                    None,
+                    false,
+                    fg,
+                    muted,
+                    hover_bg,
+                    c.accent,
+                    {
+                        let entity = entity.clone();
+                        let next_mute = !snap.muted;
+                        move |_, _, cx| {
+                            entity.update(cx, |this, cx| {
+                                if let Some(ref mut p) = this.preview {
+                                    if let Some(ref engine) = p.video.engine {
+                                        engine.set_muted(next_mute);
+                                    }
+                                    p.video.context_menu_pos = None;
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    },
+                ))
+                .child(menu_row(
+                    "ctx-copy-url",
+                    "Copy stream URL",
+                    None,
+                    false,
+                    fg,
+                    muted,
+                    hover_bg,
+                    c.accent,
+                    {
+                        let entity = entity.clone();
+                        let url = st.stream_url.clone();
+                        move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+                            entity.update(cx, |this, cx| {
+                                if let Some(ref mut p) = this.preview {
+                                    p.video.context_menu_pos = None;
+                                }
+                                this.set_toast("Stream URL copied", cx);
+                            });
+                        }
+                    },
+                )),
+        );
+    }
+
+    stage.into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_settings_popover(
+    app: &TeldriveApp,
+    submenu: SettingsSubmenu,
+    glass_bg: gpui::Hsla,
+    glass_border: gpui::Hsla,
+    hover_bg: gpui::Hsla,
+    fg: gpui::Hsla,
+    muted: gpui::Hsla,
+    accent: gpui::Hsla,
+    cx: &mut Context<TeldriveApp>,
+) -> AnyElement {
+    let entity = cx.entity().clone();
+    let Some(preview) = app.preview.as_ref() else {
+        return div().into_any_element();
+    };
+    let snap = &preview.video.snapshot;
+
+    let mut panel = div()
+        .id("vjs-settings-popover")
+        .absolute()
+        .bottom(px(74.0))
+        .right(px(18.0))
+        .w(px(252.0))
+        .p(px(8.0))
+        .rounded(px(14.0))
+        .bg(glass_bg)
+        .border_1()
+        .border_color(glass_border)
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+    match submenu {
+        SettingsSubmenu::Root => {
+            let speed_label = format!("{:.2}×", snap.speed)
+                .trim_end_matches('0')
+                .trim_end_matches('.')
+                .to_string()
+                + "×";
+            let audio_label = snap
+                .audio_tracks
+                .iter()
+                .find(|t| t.selected)
+                .map(|t| t.label.clone())
+                .unwrap_or_else(|| "Default".to_string());
+            let sub_label = snap
+                .subtitle_tracks
+                .iter()
+                .find(|t| t.selected)
+                .map(|t| t.label.clone())
+                .unwrap_or_else(|| "Off".to_string());
+
+            panel = panel
+                .child(menu_row(
+                    "vjs-menu-audio",
+                    "Audio",
+                    Some(audio_label),
+                    false,
+                    fg,
+                    muted,
+                    hover_bg,
+                    accent,
+                    {
+                        let entity = entity.clone();
+                        move |_, _, cx| {
+                            entity.update(cx, |this, cx| {
+                                if let Some(ref mut p) = this.preview {
+                                    p.video.settings_menu = Some(SettingsSubmenu::Audio);
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    },
+                ))
+                .child(menu_row(
+                    "vjs-menu-speed",
+                    "Speed",
+                    Some(speed_label),
+                    false,
+                    fg,
+                    muted,
+                    hover_bg,
+                    accent,
+                    {
+                        let entity = entity.clone();
+                        move |_, _, cx| {
+                            entity.update(cx, |this, cx| {
+                                if let Some(ref mut p) = this.preview {
+                                    p.video.settings_menu = Some(SettingsSubmenu::Speed);
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    },
+                ))
+                .child(menu_row(
+                    "vjs-menu-subs",
+                    "Subtitles",
+                    Some(sub_label),
+                    false,
+                    fg,
+                    muted,
+                    hover_bg,
+                    accent,
+                    {
+                        let entity = entity.clone();
+                        move |_, _, cx| {
+                            entity.update(cx, |this, cx| {
+                                if let Some(ref mut p) = this.preview {
+                                    p.video.settings_menu = Some(SettingsSubmenu::Subtitles);
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    },
+                ))
+                .child(menu_row(
+                    "vjs-menu-capstyle",
+                    "Caption Style",
+                    Some(app.pref_caption_font_size.to_string()),
+                    false,
+                    fg,
+                    muted,
+                    hover_bg,
+                    accent,
+                    {
+                        let entity = entity.clone();
+                        move |_, _, cx| {
+                            entity.update(cx, |this, cx| {
+                                if let Some(ref mut p) = this.preview {
+                                    p.video.settings_menu = Some(SettingsSubmenu::CaptionStyle);
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    },
+                ));
+        }
+        SettingsSubmenu::Speed => {
+            panel = panel.child(submenu_header("Speed", fg, hover_bg, entity.clone()));
+            for (idx, &rate) in PLAYBACK_RATES.iter().enumerate() {
+                let active = (snap.speed - rate).abs() < 0.01;
+                let label = if (rate - 1.0).abs() < 0.01 {
+                    "Normal (1×)".to_string()
+                } else {
+                    format!("{rate}×")
+                };
+                panel = panel.child(menu_row(
+                    SharedString::from(format!("vjs-rate-{idx}")),
+                    label,
+                    None,
+                    active,
+                    fg,
+                    muted,
+                    hover_bg,
+                    accent,
+                    {
+                        let entity = entity.clone();
+                        move |_, _, cx| {
+                            entity.update(cx, |this, cx| {
+                                if let Some(ref mut p) = this.preview
+                                    && let Some(ref engine) = p.video.engine
+                                {
+                                    engine.set_speed(rate);
+                                    p.video.settings_menu = Some(SettingsSubmenu::Root);
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    },
+                ));
+            }
+        }
+        SettingsSubmenu::Audio => {
+            panel = panel.child(submenu_header("Audio Tracks", fg, hover_bg, entity.clone()));
+            if snap.audio_tracks.is_empty() {
+                panel = panel.child(
+                    div()
+                        .px(px(10.0))
+                        .py(px(8.0))
+                        .text_size(px(12.0))
+                        .text_color(muted)
+                        .child("No audio tracks detected"),
+                );
+            } else {
+                for (idx, tr) in snap.audio_tracks.iter().enumerate() {
+                    let tid = tr.id;
+                    panel = panel.child(menu_row(
+                        SharedString::from(format!("vjs-aid-{idx}")),
+                        tr.label.clone(),
+                        None,
+                        tr.selected,
+                        fg,
+                        muted,
+                        hover_bg,
+                        accent,
+                        {
+                            let entity = entity.clone();
+                            move |_, _, cx| {
+                                entity.update(cx, |this, cx| {
+                                    if let Some(ref mut p) = this.preview
+                                        && let Some(ref engine) = p.video.engine
+                                    {
+                                        engine.set_audio_track(tid);
+                                        p.video.settings_menu = Some(SettingsSubmenu::Root);
+                                        cx.notify();
+                                    }
+                                });
+                            }
+                        },
+                    ));
+                }
+            }
+        }
+        SettingsSubmenu::Subtitles => {
+            panel = panel.child(submenu_header("Subtitles", fg, hover_bg, entity.clone()));
+            panel = panel.child(menu_row(
+                "vjs-sid-off",
+                "Off",
+                None,
+                snap.active_sid.is_none(),
+                fg,
+                muted,
+                hover_bg,
+                accent,
+                {
+                    let entity = entity.clone();
+                    move |_, _, cx| {
+                        entity.update(cx, |this, cx| {
+                            if let Some(ref mut p) = this.preview
+                                && let Some(ref engine) = p.video.engine
+                            {
+                                engine.set_subtitle_track(None);
+                                p.video.settings_menu = Some(SettingsSubmenu::Root);
+                                cx.notify();
+                            }
+                        });
+                    }
+                },
+            ));
+            for (idx, tr) in snap.subtitle_tracks.iter().enumerate() {
+                let tid = tr.id;
+                panel = panel.child(menu_row(
+                    SharedString::from(format!("vjs-sid-{idx}")),
+                    tr.label.clone(),
+                    None,
+                    tr.selected,
+                    fg,
+                    muted,
+                    hover_bg,
+                    accent,
+                    {
+                        let entity = entity.clone();
+                        move |_, _, cx| {
+                            entity.update(cx, |this, cx| {
+                                if let Some(ref mut p) = this.preview
+                                    && let Some(ref engine) = p.video.engine
+                                {
+                                    engine.set_subtitle_track(Some(tid));
+                                    p.video.settings_menu = Some(SettingsSubmenu::Root);
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    },
+                ));
+            }
+        }
+        SettingsSubmenu::CaptionStyle => {
+            panel = panel.child(submenu_header(
+                "Caption Style",
+                fg,
+                hover_bg,
+                entity.clone(),
+            ));
+            for size in ["small", "medium", "large"] {
+                let active = app.pref_caption_font_size == size;
+                panel = panel.child(menu_row(
+                    SharedString::from(format!("vjs-cap-sz-{size}")),
+                    format!("Size: {size}"),
+                    None,
+                    active,
+                    fg,
+                    muted,
+                    hover_bg,
+                    accent,
+                    {
+                        let entity = entity.clone();
+                        move |_, _, cx| {
+                            entity.update(cx, |this, cx| {
+                                this.pref_caption_font_size = size;
+                                this.sync_mpv_caption_style();
+                                cx.notify();
+                            });
+                        }
+                    },
+                ));
+            }
+            for edge in ["none", "shadow", "outline"] {
+                let active = app.pref_caption_edge_style == edge;
+                panel = panel.child(menu_row(
+                    SharedString::from(format!("vjs-cap-edge-{edge}")),
+                    format!("Edge: {edge}"),
+                    None,
+                    active,
+                    fg,
+                    muted,
+                    hover_bg,
+                    accent,
+                    {
+                        let entity = entity.clone();
+                        move |_, _, cx| {
+                            entity.update(cx, |this, cx| {
+                                this.pref_caption_edge_style = edge;
+                                this.sync_mpv_caption_style();
+                                cx.notify();
+                            });
+                        }
+                    },
+                ));
+            }
+        }
+    }
+
+    panel.into_any_element()
+}
+
+fn submenu_header(
+    title: &'static str,
+    fg: gpui::Hsla,
+    hover_bg: gpui::Hsla,
+    entity: gpui::Entity<TeldriveApp>,
+) -> impl IntoElement {
+    div()
+        .id(SharedString::from(format!("vjs-back-{title}")))
+        .h(px(32.0))
+        .px(px(8.0))
+        .mb(px(4.0))
+        .rounded(px(8.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover_bg))
+        .on_click(move |_, _, cx| {
+            entity.update(cx, |this, cx| {
+                if let Some(ref mut p) = this.preview {
+                    p.video.settings_menu = Some(SettingsSubmenu::Root);
+                    cx.notify();
+                }
+            });
+        })
+        .child(icon_svg(icons::CHEVRON_LEFT, 13.0, fg))
+        .child(
+            div()
+                .text_size(px(12.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(fg)
+                .child(title),
+        )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn menu_row(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    trailing: Option<String>,
+    checked: bool,
+    fg: gpui::Hsla,
+    muted: gpui::Hsla,
+    hover_bg: gpui::Hsla,
+    accent: gpui::Hsla,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id.into())
+        .h(px(32.0))
+        .px(px(10.0))
+        .rounded(px(8.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover_bg))
+        .on_click(on_click)
+        .child(
+            div()
+                .text_size(px(12.5))
+                .text_color(if checked { accent } else { fg })
+                .truncate()
+                .child(label.into()),
+        )
+        .when(checked, |d| d.child(icon_svg(icons::CHECK, 13.0, accent)))
+        .when(!checked && trailing.is_some(), |d| {
+            d.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(muted)
+                            .truncate()
+                            .child(trailing.unwrap_or_default()),
+                    )
+                    .child(icon_svg(icons::CHEVRON_RIGHT, 11.0, muted)),
+            )
+        })
+}
+
+fn vjs_icon_btn(
+    id: &'static str,
+    icon: &'static str,
+    fg: gpui::Hsla,
+    hover_bg: gpui::Hsla,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .size(px(32.0))
+        .rounded(px(8.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover_bg))
+        .on_click(on_click)
+        .child(icon_svg(icon, 16.0, fg))
+}
+
+fn vjs_text_btn(
+    id: &'static str,
+    label: &'static str,
+    fg: gpui::Hsla,
+    hover_bg: gpui::Hsla,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .px(px(8.0))
+        .h(px(32.0))
+        .rounded(px(8.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(12.0))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(fg)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover_bg))
+        .on_click(on_click)
+        .child(label)
+}

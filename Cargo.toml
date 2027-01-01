@@ -27,3 +27,6 @@ uuid = { version = "1", features = ["v4", "serde"] }
 thiserror = "2"
 futures-core = "0.3"
 bytes = "1"
+image = "0.25"
+libloading = "0.8"
+smallvec = "1"

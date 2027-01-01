@@ -23,6 +23,7 @@
             pkgs.xorg.libxcb
             pkgs.vulkan-loader
             pkgs.openssl
+            pkgs.mpv-unwrapped
           ];
         in
         {
