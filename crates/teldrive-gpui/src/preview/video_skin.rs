@@ -9,12 +9,13 @@
 //! - Right cluster: Captions (`CC`), Settings `Menu` popover (Audio tracks, Speed radio group, Subtitles + Caption Styles synced to `libmpv`), Loop, Fullscreen
 //! - Right-click `ContextMenu` (Play/Pause, Loop, Mute, Copy stream URL)
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, ClipboardItem, Context, FontWeight, ImageSource, InteractiveElement as _,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
+    ParentElement,
     SharedString, StatefulInteractiveElement as _, Styled, StyledImage as _, Window, div, img,
     prelude::FluentBuilder as _, px, relative,
 };
@@ -55,6 +56,14 @@ pub struct VideoPlayerState {
     pub gpu_surface_was_ready: bool,
     pub aspect_ratio: AspectRatioPreset,
     pub osd_message: Option<(String, Instant)>,
+    pub slider_bounds: Arc<Mutex<Option<(f32, f32)>>>,
+    pub scrubbing: bool,
+    pub scrub_ratio: Option<f32>,
+    pub hover_ratio: Option<f32>,
+    pub last_scrub_seek: Option<Instant>,
+    pub seek_hold: Option<(f64, Instant)>,
+    pub vol_slider_bounds: Arc<Mutex<Option<(f32, f32)>>>,
+    pub vol_dragging: bool,
 }
 
 impl Default for VideoPlayerState {
@@ -84,6 +93,14 @@ impl VideoPlayerState {
             gpu_surface_was_ready: false,
             aspect_ratio: AspectRatioPreset::Default,
             osd_message: None,
+            slider_bounds: Arc::new(Mutex::new(None)),
+            scrubbing: false,
+            scrub_ratio: None,
+            hover_ratio: None,
+            last_scrub_seek: None,
+            seek_hold: None,
+            vol_slider_bounds: Arc::new(Mutex::new(None)),
+            vol_dragging: false,
         }
     }
 
@@ -99,6 +116,12 @@ impl VideoPlayerState {
         self.gpu_surface_was_ready = false;
         self.aspect_ratio = AspectRatioPreset::Default;
         self.osd_message = None;
+        self.scrubbing = false;
+        self.scrub_ratio = None;
+        self.hover_ratio = None;
+        self.last_scrub_seek = None;
+        self.seek_hold = None;
+        self.vol_dragging = false;
         self.engine = None;
         self.snapshot = MpvSnapshot::default();
         self.stream_url = url.clone();
@@ -194,7 +217,26 @@ impl VideoPlayerState {
             || self.controls_hovered
             || self.volume_popover_open
             || self.settings_menu.is_some()
+            || self.scrubbing
+            || self.vol_dragging
             || self.last_activity.elapsed() < Duration::from_secs(3)
+    }
+
+    pub fn slider_ratio_for_x(&self, mouse_x: f32) -> Option<f32> {
+        let (origin_x, width) = (*self.slider_bounds.lock().ok()?)?;
+        if width <= 1.0 {
+            return None;
+        }
+        Some(((mouse_x - origin_x) / width).clamp(0.0, 1.0))
+    }
+
+    pub fn vol_ratio_for_y(&self, mouse_y: f32) -> Option<f32> {
+        let (origin_y, height) = (*self.vol_slider_bounds.lock().ok()?)?;
+        if height <= 1.0 {
+            return None;
+        }
+        // Top of track = 1.0, bottom of track = 0.0
+        Some((1.0 - (mouse_y - origin_y) / height).clamp(0.0, 1.0))
     }
 
     pub fn set_aspect_ratio(&mut self, preset: AspectRatioPreset) {
@@ -274,7 +316,7 @@ pub fn format_media_time(seconds: f64) -> String {
 
 pub fn render_video_player(
     app: &TeldriveApp,
-    window: &mut Window,
+    _window: &mut Window,
     cx: &mut Context<TeldriveApp>,
 ) -> AnyElement {
     let c = cx.hero_theme().colors;
@@ -287,9 +329,6 @@ pub fn render_video_player(
     let visible = st.controls_visible();
     let is_fullscreen = preview.fullscreen;
 
-    let vp = window.viewport_size();
-    let stage_w = (f32::from(vp.width) - if is_fullscreen { 0.0 } else { 48.0 }).max(480.0);
-
     let glass_bg = gpui::hsla(0.0, 0.0, 0.06, 0.88);
     let glass_border = gpui::hsla(0.0, 0.0, 1.0, 0.14);
     let hover_bg = gpui::hsla(0.0, 0.0, 1.0, 0.14);
@@ -298,8 +337,20 @@ pub fn render_video_player(
     let track_bg = gpui::hsla(0.0, 0.0, 1.0, 0.22);
     let buffer_bg = gpui::hsla(0.0, 0.0, 1.0, 0.42);
 
+    let effective_time = if let Some(r) = st.scrub_ratio
+        && snap.duration > 0.0
+    {
+        snap.duration * (r as f64)
+    } else if let Some((held_t, at)) = st.seek_hold
+        && at.elapsed() < Duration::from_millis(350)
+    {
+        held_t
+    } else {
+        snap.time_pos
+    };
+
     let progress_pct = if snap.duration > 0.0 {
-        (snap.time_pos / snap.duration).clamp(0.0, 1.0) as f32
+        (effective_time / snap.duration).clamp(0.0, 1.0) as f32
     } else {
         0.0
     };
@@ -312,13 +363,13 @@ pub fn render_video_player(
     let time_display = if st.show_remaining && snap.duration > 0.0 {
         format!(
             "-{} / {}",
-            format_media_time((snap.duration - snap.time_pos).max(0.0)),
+            format_media_time((snap.duration - effective_time).max(0.0)),
             format_media_time(snap.duration)
         )
     } else {
         format!(
             "{} / {}",
-            format_media_time(snap.time_pos),
+            format_media_time(effective_time),
             format_media_time(snap.duration)
         )
     };
@@ -351,12 +402,132 @@ pub fn render_video_player(
         .justify_center()
         .on_mouse_move({
             let entity = entity.clone();
-            move |_: &MouseMoveEvent, _, cx| {
+            move |ev: &MouseMoveEvent, _, cx| {
                 entity.update(cx, |this, cx| {
                     if let Some(ref mut p) = this.preview {
                         let was_hidden = !p.video.controls_visible();
                         p.video.touch();
-                        if was_hidden {
+                        let mut changed = was_hidden;
+
+                        if p.video.scrubbing {
+                            if ev.pressed_button != Some(MouseButton::Left) {
+                                p.video.scrubbing = false;
+                                p.video.scrub_ratio = None;
+                                changed = true;
+                            } else if let Some(ratio) =
+                                p.video.slider_ratio_for_x(f32::from(ev.position.x))
+                            {
+                                p.video.scrub_ratio = Some(ratio);
+                                p.video.hover_ratio = Some(ratio);
+                                let dur = p.video.snapshot.duration;
+                                let due = p
+                                    .video
+                                    .last_scrub_seek
+                                    .map(|t| t.elapsed() >= Duration::from_millis(55))
+                                    .unwrap_or(true);
+                                if dur > 0.0
+                                    && due
+                                    && let Some(ref engine) = p.video.engine
+                                {
+                                    engine.seek_absolute(dur * ratio as f64);
+                                    p.video.last_scrub_seek = Some(Instant::now());
+                                }
+                                changed = true;
+                            }
+                        } else if p.video.vol_dragging {
+                            if ev.pressed_button != Some(MouseButton::Left) {
+                                p.video.vol_dragging = false;
+                                changed = true;
+                            } else if let Some(rel) =
+                                p.video.vol_ratio_for_y(f32::from(ev.position.y))
+                                && let Some(ref engine) = p.video.engine
+                            {
+                                let vol = (rel * 100.0) as f64;
+                                engine.set_muted(false);
+                                engine.set_volume(vol);
+                                p.video.snapshot.muted = false;
+                                p.video.snapshot.volume = vol;
+                                changed = true;
+                            }
+                        }
+
+                        if changed {
+                            cx.notify();
+                        }
+                    }
+                });
+            }
+        })
+        .on_mouse_up(MouseButton::Left, {
+            let entity = entity.clone();
+            move |ev: &MouseUpEvent, _, cx| {
+                entity.update(cx, |this, cx| {
+                    if let Some(ref mut p) = this.preview {
+                        let mut changed = false;
+                        if p.video.scrubbing {
+                            let ratio = p
+                                .video
+                                .slider_ratio_for_x(f32::from(ev.position.x))
+                                .or(p.video.scrub_ratio);
+                            let dur = p.video.snapshot.duration;
+                            if let Some(r) = ratio
+                                && dur > 0.0
+                            {
+                                let target = dur * r as f64;
+                                if let Some(ref engine) = p.video.engine {
+                                    engine.seek_absolute(target);
+                                }
+                                p.video.snapshot.time_pos = target;
+                                p.video.seek_hold = Some((target, Instant::now()));
+                            }
+                            p.video.scrubbing = false;
+                            p.video.scrub_ratio = None;
+                            p.video.touch();
+                            changed = true;
+                        }
+                        if p.video.vol_dragging {
+                            p.video.vol_dragging = false;
+                            p.video.touch();
+                            changed = true;
+                        }
+                        if changed {
+                            cx.notify();
+                        }
+                    }
+                });
+            }
+        })
+        .on_mouse_up_out(MouseButton::Left, {
+            let entity = entity.clone();
+            move |ev: &MouseUpEvent, _, cx| {
+                entity.update(cx, |this, cx| {
+                    if let Some(ref mut p) = this.preview {
+                        let mut changed = false;
+                        if p.video.scrubbing {
+                            let ratio = p
+                                .video
+                                .slider_ratio_for_x(f32::from(ev.position.x))
+                                .or(p.video.scrub_ratio);
+                            let dur = p.video.snapshot.duration;
+                            if let Some(r) = ratio
+                                && dur > 0.0
+                            {
+                                let target = dur * r as f64;
+                                if let Some(ref engine) = p.video.engine {
+                                    engine.seek_absolute(target);
+                                }
+                                p.video.snapshot.time_pos = target;
+                                p.video.seek_hold = Some((target, Instant::now()));
+                            }
+                            p.video.scrubbing = false;
+                            p.video.scrub_ratio = None;
+                            changed = true;
+                        }
+                        if p.video.vol_dragging {
+                            p.video.vol_dragging = false;
+                            changed = true;
+                        }
+                        if changed {
                             cx.notify();
                         }
                     }
@@ -578,39 +749,123 @@ pub fn render_video_player(
 
     // Bottom Video.js v10 Controls Bar
     if visible && st.error.is_none() {
-        let scrubber_w = (stage_w - 36.0).max(200.0);
-        let duration_for_seek = snap.duration;
+        let slider_bounds_cell = st.slider_bounds.clone();
+        let slider_active = st.scrubbing || st.hover_ratio.is_some();
+        let track_h = if slider_active { 6.0 } else { 4.0 };
+        let thumb_size = if slider_active { 14.0 } else { 12.0 };
+        let thumb_top = (track_h - thumb_size) * 0.5;
+        let thumb_half = thumb_size * 0.5;
+        let preview_ratio = st.scrub_ratio.or(st.hover_ratio);
+
         let slider = div()
             .id("vjs-time-slider")
+            .relative()
             .w_full()
-            .h(px(20.0))
+            .h(px(22.0))
             .flex()
             .items_center()
             .cursor_pointer()
-            .on_mouse_down(MouseButton::Left, {
+            .on_hover({
                 let entity = entity.clone();
-                move |ev: &MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    let click_x = f32::from(ev.position.x) - 18.0;
-                    let ratio = (click_x / scrubber_w).clamp(0.0, 1.0) as f64;
-                    if duration_for_seek > 0.0 {
+                move |hovered, _, cx| {
+                    if !hovered {
                         entity.update(cx, |this, cx| {
                             if let Some(ref mut p) = this.preview
-                                && let Some(ref engine) = p.video.engine
+                                && !p.video.scrubbing
+                                && p.video.hover_ratio.is_some()
                             {
-                                engine.seek_absolute(duration_for_seek * ratio);
-                                p.video.touch();
+                                p.video.hover_ratio = None;
                                 cx.notify();
                             }
                         });
                     }
                 }
             })
+            .on_mouse_move({
+                let entity = entity.clone();
+                move |ev: &MouseMoveEvent, _, cx| {
+                    entity.update(cx, |this, cx| {
+                        if let Some(ref mut p) = this.preview
+                            && !p.video.scrubbing
+                            && let Some(ratio) =
+                                p.video.slider_ratio_for_x(f32::from(ev.position.x))
+                        {
+                            p.video.hover_ratio = Some(ratio);
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .on_mouse_down(MouseButton::Left, {
+                let entity = entity.clone();
+                move |ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    entity.update(cx, |this, cx| {
+                        if let Some(ref mut p) = this.preview {
+                            let dur = p.video.snapshot.duration;
+                            if dur > 0.0
+                                && let Some(ratio) =
+                                    p.video.slider_ratio_for_x(f32::from(ev.position.x))
+                            {
+                                let target = dur * ratio as f64;
+                                p.video.scrubbing = true;
+                                p.video.scrub_ratio = Some(ratio);
+                                p.video.hover_ratio = Some(ratio);
+                                p.video.last_scrub_seek = Some(Instant::now());
+                                p.video.snapshot.time_pos = target;
+                                p.video.seek_hold = Some((target, Instant::now()));
+                                if let Some(ref engine) = p.video.engine {
+                                    engine.seek_absolute(target);
+                                }
+                                p.video.touch();
+                                cx.notify();
+                            }
+                        }
+                    });
+                }
+            })
+            .child(
+                gpui::canvas(
+                    move |bounds, _, _| {
+                        let x = f32::from(bounds.origin.x);
+                        let w = f32::from(bounds.size.width).max(1.0);
+                        if let Ok(mut g) = slider_bounds_cell.lock() {
+                            *g = Some((x, w));
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .when_some(
+                preview_ratio.filter(|_| snap.duration > 0.0),
+                |el, r| {
+                    let label = format_media_time(snap.duration * r as f64);
+                    el.child(
+                        div()
+                            .absolute()
+                            .top(px(-26.0))
+                            .left(relative(r.clamp(0.04, 0.96)))
+                            .ml(px(-24.0))
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(6.0))
+                            .bg(gpui::hsla(0.0, 0.0, 0.05, 0.92))
+                            .border_1()
+                            .border_color(glass_border)
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(fg)
+                            .child(label),
+                    )
+                },
+            )
             .child(
                 div()
                     .relative()
                     .w_full()
-                    .h(px(4.0))
+                    .h(px(track_h))
                     .rounded_full()
                     .bg(track_bg)
                     .child(
@@ -623,6 +878,18 @@ pub fn render_video_player(
                             .rounded_full()
                             .bg(buffer_bg),
                     )
+                    .when_some(st.hover_ratio, |track, hr| {
+                        track.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .left_0()
+                                .w(relative(hr))
+                                .rounded_full()
+                                .bg(gpui::hsla(0.0, 0.0, 1.0, 0.28)),
+                        )
+                    })
                     .child(
                         div()
                             .absolute()
@@ -636,16 +903,17 @@ pub fn render_video_player(
                     .child(
                         div()
                             .absolute()
-                            .top(px(-4.0))
+                            .top(px(thumb_top))
                             .left(relative(progress_pct))
-                            .ml(px(-6.0))
-                            .size(px(12.0))
+                            .ml(px(-thumb_half))
+                            .size(px(thumb_size))
                             .rounded_full()
                             .bg(fg),
                     ),
             );
 
         let captions_active = snap.active_sid.is_some();
+        let vol_bounds_cell = st.vol_slider_bounds.clone();
         let volume_popover = st.volume_popover_open.then(|| {
             div()
                 .id("vjs-volume-popover")
@@ -663,19 +931,23 @@ pub fn render_video_player(
                 .flex_col()
                 .items_center()
                 .justify_center()
+                .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, {
                     let entity = entity.clone();
-                    move |ev: &MouseDownEvent, window, cx| {
+                    move |ev: &MouseDownEvent, _, cx| {
                         cx.stop_propagation();
-                        // Compute vertical ratio from bottom of viewport
-                        let vp_h = f32::from(window.viewport_size().height);
-                        let rel = ((vp_h - 68.0 - f32::from(ev.position.y)) / 86.0).clamp(0.0, 1.0);
                         entity.update(cx, |this, cx| {
                             if let Some(ref mut p) = this.preview
+                                && let Some(rel) =
+                                    p.video.vol_ratio_for_y(f32::from(ev.position.y))
                                 && let Some(ref engine) = p.video.engine
                             {
+                                let vol = (rel * 100.0) as f64;
+                                p.video.vol_dragging = true;
                                 engine.set_muted(false);
-                                engine.set_volume((rel * 100.0) as f64);
+                                engine.set_volume(vol);
+                                p.video.snapshot.muted = false;
+                                p.video.snapshot.volume = vol;
                                 p.video.touch();
                                 cx.notify();
                             }
@@ -690,6 +962,20 @@ pub fn render_video_player(
                         .rounded_full()
                         .bg(track_bg)
                         .child(
+                            gpui::canvas(
+                                move |bounds, _, _| {
+                                    let y = f32::from(bounds.origin.y);
+                                    let h = f32::from(bounds.size.height).max(1.0);
+                                    if let Ok(mut g) = vol_bounds_cell.lock() {
+                                        *g = Some((y, h));
+                                    }
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
+                        .child(
                             div()
                                 .absolute()
                                 .bottom_0()
@@ -698,6 +984,16 @@ pub fn render_video_player(
                                 .h(relative(vol_pct))
                                 .rounded_full()
                                 .bg(c.accent),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .bottom(relative(vol_pct))
+                                .left(px(-4.0))
+                                .mb(px(-6.0))
+                                .size(px(12.0))
+                                .rounded_full()
+                                .bg(fg),
                         ),
                 )
         });
