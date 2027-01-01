@@ -1097,6 +1097,7 @@ pub fn render_preview_overlay(
     };
 
     let video_gpu = preview.video.uses_gpu_subsurface();
+    let video_gpu_ready = preview.video.is_gpu_surface_ready();
     let overlay_header_in_fs = is_fullscreen && item.kind == ViewerKind::Video;
     let show_overlay_header = overlay_header_in_fs && preview.video.controls_visible();
 
@@ -1110,10 +1111,10 @@ pub fn render_preview_overlay(
                 .border_1()
                 .border_color(header_border)
         })
-        .bg(if video_gpu {
+        .bg(if video_gpu_ready {
             gpui::transparent_black()
         } else {
-            gpui::hsla(0.0, 0.0, 0.05, 0.98)
+            gpui::hsla(0.0, 0.0, 0.03, 1.0)
         })
         .overflow_hidden()
         .flex()
@@ -1147,7 +1148,7 @@ pub fn render_preview_overlay(
                 .id("preview-overlay-backdrop")
                 .absolute()
                 .inset_0()
-                .bg(if video_gpu {
+                .bg(if video_gpu_ready {
                     gpui::transparent_black()
                 } else {
                     backdrop_bg

@@ -13,6 +13,7 @@
 #![cfg(target_os = "linux")]
 
 use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -249,6 +250,7 @@ impl Default for SurfaceRect {
 struct GlWakeState {
     dirty: bool,
     rect_changed: bool,
+    has_rect: bool,
     shutdown: bool,
     rect: SurfaceRect,
 }
@@ -256,6 +258,7 @@ struct GlWakeState {
 struct GlWake {
     state: Mutex<GlWakeState>,
     cv: Condvar,
+    ready: AtomicBool,
 }
 
 unsafe extern "C" fn on_mpv_gl_update(ctx: *mut c_void) {
@@ -303,12 +306,14 @@ impl WaylandMpvGl {
         let egl = EglVtable::load()?;
         let wake = Arc::new(GlWake {
             state: Mutex::new(GlWakeState {
-                dirty: true,
-                rect_changed: true,
+                dirty: false,
+                rect_changed: false,
+                has_rect: false,
                 shutdown: false,
                 rect: initial_rect,
             }),
             cv: Condvar::new(),
+            ready: AtomicBool::new(false),
         });
 
         let (init_tx, init_rx) = std::sync::mpsc::channel::<Result<(), String>>();
@@ -355,9 +360,14 @@ impl WaylandMpvGl {
         }
     }
 
+    pub fn is_ready(&self) -> bool {
+        self.wake.ready.load(Ordering::Acquire)
+    }
+
     pub fn set_rect(&self, rect: SurfaceRect) {
         if let Ok(mut st) = self.wake.state.lock() {
-            if st.rect != rect {
+            if !st.has_rect || st.rect != rect {
+                st.has_rect = true;
                 st.rect = rect;
                 st.rect_changed = true;
                 st.dirty = true;
@@ -656,13 +666,14 @@ fn run_gl_thread(
     let _ = init_tx.send(Ok(()));
 
     let mut last_rect = initial_rect;
+    let mut applied_first_rect = false;
     'render_loop: loop {
         let (rect, rect_changed) = {
             let mut st = match wake.state.lock() {
                 Ok(g) => g,
                 Err(_) => break 'render_loop,
             };
-            while !st.dirty && !st.rect_changed && !st.shutdown {
+            while !st.shutdown && (!st.has_rect || (!st.dirty && !st.rect_changed)) {
                 match wake.cv.wait_timeout(st, Duration::from_millis(100)) {
                     Ok((guard, _)) => st = guard,
                     Err(_) => break 'render_loop,
@@ -677,7 +688,8 @@ fn run_gl_thread(
             (st.rect, rc)
         };
 
-        if rect_changed && rect != last_rect {
+        let first_commit = !applied_first_rect;
+        if rect_changed && (first_commit || rect != last_rect) {
             let lw = rect.width.max(64);
             let lh = rect.height.max(64);
             let scale = rect.scale.clamp(1.0, 4.0);
@@ -697,10 +709,11 @@ fn run_gl_thread(
             }
             let _ = conn.flush();
             last_rect = rect;
+            applied_first_rect = true;
         }
 
         let flags = unsafe { (vt.render_context_update)(render_ctx) };
-        if (flags & MPV_RENDER_UPDATE_FRAME) != 0 || rect_changed {
+        if (flags & MPV_RENDER_UPDATE_FRAME) != 0 || rect_changed || first_commit {
             let mut fbo = MpvOpenGLFbo {
                 fbo: 0,
                 w: cur_phys_w,
@@ -726,6 +739,9 @@ fn run_gl_thread(
             if rrc >= 0 {
                 unsafe { (egl.swap_buffers)(egl_dpy, egl_surf) };
                 let _ = conn.flush();
+                if first_commit {
+                    wake.ready.store(true, Ordering::Release);
+                }
             }
         }
     }

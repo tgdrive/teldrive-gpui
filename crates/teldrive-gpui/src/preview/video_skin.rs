@@ -51,6 +51,7 @@ pub struct VideoPlayerState {
     pub caption_pos: i64,
     pub last_sid: Option<i64>,
     pub last_snapshot_poll: Option<Instant>,
+    pub gpu_surface_was_ready: bool,
 }
 
 impl Default for VideoPlayerState {
@@ -77,6 +78,7 @@ impl VideoPlayerState {
             caption_pos: 0,
             last_sid: None,
             last_snapshot_poll: None,
+            gpu_surface_was_ready: false,
         }
     }
 
@@ -89,6 +91,7 @@ impl VideoPlayerState {
         wayland_handles: Option<(usize, usize)>,
     ) {
         self.last_snapshot_poll = None;
+        self.gpu_surface_was_ready = false;
         self.engine = None;
         self.snapshot = MpvSnapshot::default();
         self.stream_url = url.clone();
@@ -119,10 +122,17 @@ impl VideoPlayerState {
             .is_some_and(|e| e.uses_gpu_subsurface())
     }
 
+    pub fn is_gpu_surface_ready(&self) -> bool {
+        self.engine
+            .as_ref()
+            .is_some_and(|e| e.is_gpu_surface_ready())
+    }
+
     pub fn stop(&mut self) -> Option<Arc<gpui::RenderImage>> {
         let evicted = self.engine.as_mut().and_then(|e| e.take_last_frame());
         self.engine = None;
         self.last_snapshot_poll = None;
+        self.gpu_surface_was_ready = false;
         self.snapshot = MpvSnapshot::default();
         self.settings_menu = None;
         self.context_menu_pos = None;
@@ -141,6 +151,11 @@ impl VideoPlayerState {
             .map(|t| t.elapsed() >= Duration::from_millis(200))
             .unwrap_or(true);
         let mut changed = new_frame;
+        let ready_now = engine.is_gpu_surface_ready();
+        if ready_now != self.gpu_surface_was_ready {
+            self.gpu_surface_was_ready = ready_now;
+            changed = true;
+        }
         if should_poll {
             self.snapshot = engine.poll_snapshot();
             if let Some(sid) = self.snapshot.active_sid {
@@ -276,6 +291,7 @@ pub fn render_video_player(
     };
 
     let uses_gpu = st.uses_gpu_subsurface();
+    let gpu_ready = st.is_gpu_surface_ready();
 
     // Main video stage
     let mut stage = div()
@@ -284,7 +300,7 @@ pub fn render_video_player(
         .flex_1()
         .min_h_0()
         .w_full()
-        .bg(if uses_gpu {
+        .bg(if gpu_ready {
             gpui::transparent_black()
         } else {
             gpui::hsla(0.0, 0.0, 0.03, 1.0)

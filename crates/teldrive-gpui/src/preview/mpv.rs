@@ -958,6 +958,17 @@ impl MpvEngine {
         }
     }
 
+    pub fn is_gpu_surface_ready(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.gl_subsurface.as_ref().is_some_and(|g| g.is_ready())
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
+
     pub fn set_surface_rect(&self, x: i32, y: i32, width: i32, height: i32, scale: f32) {
         #[cfg(target_os = "linux")]
         if let Some(ref gl) = self.gl_subsurface {

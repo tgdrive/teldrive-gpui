@@ -1337,7 +1337,11 @@ impl Render for TeldriveApp {
             .preview
             .as_ref()
             .is_some_and(|p| p.video.uses_gpu_subsurface());
-        window.set_background_appearance(if video_gpu_active {
+        let video_gpu_ready = self
+            .preview
+            .as_ref()
+            .is_some_and(|p| p.video.is_gpu_surface_ready());
+        window.set_background_appearance(if video_gpu_ready {
             gpui::WindowBackgroundAppearance::Transparent
         } else {
             gpui::WindowBackgroundAppearance::Opaque
