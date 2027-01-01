@@ -2687,7 +2687,7 @@ impl Render for TeldriveApp {
                 let active_url = self.share_created_url.clone();
 
                 Modal::new(format!("Share \"{name}\""))
-                    .description("Manage public link access, password protection, and revocation.")
+                    .description("Manage public link and collaborator access.")
                     .on_close({
                         let entity = entity.clone();
                         move |_, _, cx| entity.update(cx, |this, cx| this.close_modal(cx))
@@ -3731,7 +3731,7 @@ impl Render for TeldriveApp {
                 let err_msg = self.public_share_error.clone();
 
                 Modal::new("Open public share link")
-                    .description("Paste a Teldrive /share/<token> URL or share token to inspect, preview, or download.")
+                    .description("Paste a /share/<token> URL or share token to open.")
                     .on_close({
                         let entity = entity.clone();
                         move |_, _, cx| entity.update(cx, |this, cx| this.close_modal(cx))
@@ -4023,7 +4023,7 @@ impl Render for TeldriveApp {
                 let part_conc = self.bg_upload_part_concurrency;
                 let bg_err = self.bg_upload_error.clone();
 
-                let mut sources_col = div().flex().flex_col().gap(px(10.0));
+                let mut sources_col = div().w_full().flex_shrink_0().flex().flex_col().gap(px(10.0));
                 for (idx, src) in sources_snapshot.iter().enumerate() {
                     let sid = src.id;
                     let is_local = src.source_type == UploadImportSourceType::Local;
@@ -4035,16 +4035,19 @@ impl Render for TeldriveApp {
 
                     sources_col = sources_col.child(
                         div()
+                            .w_full()
+                            .flex_shrink_0()
                             .rounded(px(12.0))
                             .border_1()
                             .border_color(c.border)
                             .bg(c.surface_secondary)
-                            .p(px(12.0))
+                            .p(px(14.0))
                             .flex()
                             .flex_col()
-                            .gap(px(8.0))
+                            .gap(px(10.0))
                             .child(
                                 div()
+                                    .w_full()
                                     .flex()
                                     .flex_row()
                                     .items_center()
@@ -4093,7 +4096,8 @@ impl Render for TeldriveApp {
                                 div()
                                     .flex()
                                     .flex_row()
-                                    .gap(px(6.0))
+                                    .items_center()
+                                    .gap(px(4.0))
                                     .child(
                                         Button::new(SharedString::from(format!(
                                             "bg-src-local-{sid}"
@@ -4149,12 +4153,14 @@ impl Render for TeldriveApp {
                             )
                             .child(
                                 div()
+                                    .w_full()
                                     .flex()
                                     .flex_row()
-                                    .gap(px(8.0))
+                                    .gap(px(10.0))
                                     .child(
                                         div()
                                             .flex_1()
+                                            .min_w_0()
                                             .flex()
                                             .flex_col()
                                             .gap(px(4.0))
@@ -4167,7 +4173,8 @@ impl Render for TeldriveApp {
                                     )
                                     .child(
                                         div()
-                                            .w(px(190.0))
+                                            .w(px(220.0))
+                                            .flex_shrink_0()
                                             .flex()
                                             .flex_col()
                                             .gap(px(4.0))
@@ -4176,31 +4183,38 @@ impl Render for TeldriveApp {
                                     ),
                             )
                             .child(
-                                Button::new(SharedString::from(format!("bg-src-opts-{sid}")))
-                                    .label(if expanded {
-                                        "Hide source options"
-                                    } else {
-                                        "Source options (exclusions / headers)"
-                                    })
-                                    .ghost()
-                                    .with_size(HeroSize::Sm)
-                                    .on_click(move |_, _, cx| {
-                                        entity_opts.update(cx, |this, cx| {
-                                            if let Some(s) = this
-                                                .bg_upload_sources
-                                                .iter_mut()
-                                                .find(|s| s.id == sid)
-                                            {
-                                                s.options_expanded = !s.options_expanded;
-                                                cx.notify();
-                                            }
-                                        });
-                                    }),
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .justify_start()
+                                    .child(
+                                        Button::new(SharedString::from(format!("bg-src-opts-{sid}")))
+                                            .label(if expanded {
+                                                "▾ Hide source options"
+                                            } else {
+                                                "▸ Source options (exclusions / headers)"
+                                            })
+                                            .ghost()
+                                            .with_size(HeroSize::Sm)
+                                            .on_click(move |_, _, cx| {
+                                                entity_opts.update(cx, |this, cx| {
+                                                    if let Some(s) = this
+                                                        .bg_upload_sources
+                                                        .iter_mut()
+                                                        .find(|s| s.id == sid)
+                                                    {
+                                                        s.options_expanded = !s.options_expanded;
+                                                        cx.notify();
+                                                    }
+                                                });
+                                            }),
+                                    ),
                             )
                             .when(expanded, |box_el| {
                                 box_el.child(
                                     div()
-                                        .pt(px(6.0))
+                                        .w_full()
+                                        .pt(px(8.0))
                                         .border_t_1()
                                         .border_color(c.border)
                                         .flex()
@@ -4232,7 +4246,9 @@ impl Render for TeldriveApp {
                 }
 
                 Modal::new("Background upload")
-                    .description("Queue server-local paths, folders, or HTTP URLs for server-side background import.")
+                    .w(px(640.0))
+                    .max_w(px(680.0))
+                    .description("Import server-local paths or HTTP URLs in the background.")
                     .on_close({
                         let entity = entity.clone();
                         move |_, _, cx| entity.update(cx, |this, cx| {
@@ -4244,197 +4260,230 @@ impl Render for TeldriveApp {
                     .child(
                         div()
                             .id("bg-upload-modal-scroll")
-                            .max_h(px(480.0))
+                            .w_full()
+                            .max_h(px(520.0))
                             .overflow_y_scroll()
-                            .flex()
-                            .flex_col()
-                            .gap(px(12.0))
                             .pr(px(4.0))
                             .child(
                                 div()
+                                    .w_full()
                                     .flex()
                                     .flex_col()
-                                    .gap(px(4.0))
-                                    .child(Label::new("Destination folder"))
-                                    .child(Input::new(&self.bg_upload_dest_input))
+                                    .gap(px(12.0))
                                     .child(
                                         div()
-                                            .text_size(px(11.0))
-                                            .text_color(c.muted)
-                                            .child("Absolute drive path (e.g. /Movies/Incoming) or folder UUID."),
-                                    ),
-                            )
-                            .child(sources_col)
-                            .child(
-                                Button::new("bg-upload-add-source")
-                                    .label("+ Add source")
-                                    .secondary()
-                                    .with_size(HeroSize::Sm)
-                                    .disabled(submitting)
-                                    .on_click(move |_, window, cx| {
-                                        entity_add.update(cx, |this, cx| {
-                                            let next = this.new_bg_upload_source(window, cx);
-                                            this.bg_upload_sources.push(next);
-                                            cx.notify();
-                                        });
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .rounded(px(12.0))
-                                    .border_1()
-                                    .border_color(c.border)
-                                    .p(px(10.0))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(10.0))
+                                            .w_full()
+                                            .flex_shrink_0()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(4.0))
+                                            .child(Label::new("Destination folder"))
+                                            .child(Input::new(&self.bg_upload_dest_input))
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.0))
+                                                    .text_color(c.muted)
+                                                    .child("Absolute drive path (e.g. /Movies/Incoming) or folder UUID."),
+                                            ),
+                                    )
+                                    .child(sources_col)
                                     .child(
-                                        Button::new("bg-upload-adv-toggle")
-                                            .label(if adv_open {
-                                                "Hide advanced settings"
-                                            } else {
-                                                "Show advanced settings"
-                                            })
-                                            .ghost()
-                                            .with_size(HeroSize::Sm)
-                                            .on_click(move |_, _, cx| {
-                                                entity_adv.update(cx, |this, cx| {
-                                                    this.bg_upload_advanced_open =
-                                                        !this.bg_upload_advanced_open;
-                                                    cx.notify();
-                                                });
+                                        div()
+                                            .w_full()
+                                            .flex_shrink_0()
+                                            .flex()
+                                            .flex_row()
+                                            .justify_start()
+                                            .child(
+                                                Button::new("bg-upload-add-source")
+                                                    .label("+ Add source")
+                                                    .secondary()
+                                                    .with_size(HeroSize::Sm)
+                                                    .disabled(submitting)
+                                                    .on_click(move |_, window, cx| {
+                                                        entity_add.update(cx, |this, cx| {
+                                                            let next = this.new_bg_upload_source(window, cx);
+                                                            this.bg_upload_sources.push(next);
+                                                            cx.notify();
+                                                        });
+                                                    }),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .flex_shrink_0()
+                                            .rounded(px(12.0))
+                                            .border_1()
+                                            .border_color(c.border)
+                                            .p(px(12.0))
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(10.0))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_row()
+                                                    .justify_start()
+                                                    .child(
+                                                        Button::new("bg-upload-adv-toggle")
+                                                            .label(if adv_open {
+                                                                "▾ Hide advanced settings"
+                                                            } else {
+                                                                "▸ Show advanced settings"
+                                                            })
+                                                            .ghost()
+                                                            .with_size(HeroSize::Sm)
+                                                            .on_click(move |_, _, cx| {
+                                                                entity_adv.update(cx, |this, cx| {
+                                                                    this.bg_upload_advanced_open =
+                                                                        !this.bg_upload_advanced_open;
+                                                                    cx.notify();
+                                                                });
+                                                            }),
+                                                    ),
+                                            )
+                                            .when(adv_open, |adv| {
+                                                adv.child(
+                                                    div()
+                                                        .w_full()
+                                                        .flex()
+                                                        .flex_row()
+                                                        .gap(px(10.0))
+                                                        .child(
+                                                            div()
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .flex()
+                                                                .flex_col()
+                                                                .gap(px(4.0))
+                                                                .child(Label::new("Min size"))
+                                                                .child(Input::new(
+                                                                    &self.bg_upload_min_size_input,
+                                                                )),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .flex()
+                                                                .flex_col()
+                                                                .gap(px(4.0))
+                                                                .child(Label::new("Max size"))
+                                                                .child(Input::new(
+                                                                    &self.bg_upload_max_size_input,
+                                                                )),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .w_full()
+                                                        .flex()
+                                                        .flex_row()
+                                                        .gap(px(12.0))
+                                                        .child(
+                                                            div()
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .flex()
+                                                                .flex_col()
+                                                                .gap(px(4.0))
+                                                                .child(Label::new("Chunk size (MiB)"))
+                                                                .child(
+                                                                    NumberField::new(
+                                                                        "bg-upload-chunk-mib",
+                                                                        chunk_mib,
+                                                                    )
+                                                                    .min(64.0)
+                                                                    .max(2000.0)
+                                                                    .step(64.0)
+                                                                    .on_change(move |val, _, cx| {
+                                                                        entity_chunk.update(
+                                                                            cx,
+                                                                            |this, cx| {
+                                                                                this.bg_upload_chunk_size_mib =
+                                                                                    val.clamp(64.0, 2000.0);
+                                                                                cx.notify();
+                                                                            },
+                                                                        );
+                                                                    }),
+                                                                ),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .flex()
+                                                                .flex_col()
+                                                                .gap(px(4.0))
+                                                                .child(Label::new("Part concurrency"))
+                                                                .child(
+                                                                    NumberField::new(
+                                                                        "bg-upload-part-conc",
+                                                                        part_conc,
+                                                                    )
+                                                                    .min(1.0)
+                                                                    .max(16.0)
+                                                                    .step(1.0)
+                                                                    .on_change(move |val, _, cx| {
+                                                                        entity_parts.update(
+                                                                            cx,
+                                                                            |this, cx| {
+                                                                                this.bg_upload_part_concurrency =
+                                                                                    val.clamp(1.0, 16.0);
+                                                                                cx.notify();
+                                                                            },
+                                                                        );
+                                                                    }),
+                                                                ),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .w_full()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap(px(4.0))
+                                                        .child(Label::new(
+                                                            "Batch exclusions (comma-separated)",
+                                                        ))
+                                                        .child(Input::new(&self.bg_upload_exclude_input)),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .w_full()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap(px(4.0))
+                                                        .child(Label::new(
+                                                            "Default HTTP headers (Name: Value; …)",
+                                                        ))
+                                                        .child(Input::new(&self.bg_upload_headers_input)),
+                                                )
+                                                .child(
+                                                    Switch::new("bg-upload-encrypt")
+                                                        .checked(encryption)
+                                                        .label("Encrypt uploaded files")
+                                                        .on_change(move |checked, _, cx| {
+                                                            entity_enc.update(cx, |this, cx| {
+                                                                this.bg_upload_encryption = *checked;
+                                                                cx.notify();
+                                                            });
+                                                        }),
+                                                )
                                             }),
                                     )
-                                    .when(adv_open, |adv| {
-                                        adv.child(
+                                    .when_some(bg_err, |d, err| {
+                                        d.child(
                                             div()
-                                                .flex()
-                                                .flex_row()
-                                                .gap(px(8.0))
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .flex()
-                                                        .flex_col()
-                                                        .gap(px(4.0))
-                                                        .child(Label::new("Min size"))
-                                                        .child(Input::new(
-                                                            &self.bg_upload_min_size_input,
-                                                        )),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .flex()
-                                                        .flex_col()
-                                                        .gap(px(4.0))
-                                                        .child(Label::new("Max size"))
-                                                        .child(Input::new(
-                                                            &self.bg_upload_max_size_input,
-                                                        )),
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .flex_row()
-                                                .gap(px(12.0))
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .flex()
-                                                        .flex_col()
-                                                        .gap(px(4.0))
-                                                        .child(Label::new("Chunk size (MiB)"))
-                                                        .child(
-                                                            NumberField::new(
-                                                                "bg-upload-chunk-mib",
-                                                                chunk_mib,
-                                                            )
-                                                            .min(64.0)
-                                                            .max(2000.0)
-                                                            .step(64.0)
-                                                            .on_change(move |val, _, cx| {
-                                                                entity_chunk.update(
-                                                                    cx,
-                                                                    |this, cx| {
-                                                                        this.bg_upload_chunk_size_mib =
-                                                                            val.clamp(64.0, 2000.0);
-                                                                        cx.notify();
-                                                                    },
-                                                                );
-                                                            }),
-                                                        ),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .flex()
-                                                        .flex_col()
-                                                        .gap(px(4.0))
-                                                        .child(Label::new("Part concurrency"))
-                                                        .child(
-                                                            NumberField::new(
-                                                                "bg-upload-part-conc",
-                                                                part_conc,
-                                                            )
-                                                            .min(1.0)
-                                                            .max(16.0)
-                                                            .step(1.0)
-                                                            .on_change(move |val, _, cx| {
-                                                                entity_parts.update(
-                                                                    cx,
-                                                                    |this, cx| {
-                                                                        this.bg_upload_part_concurrency =
-                                                                            val.clamp(1.0, 16.0);
-                                                                        cx.notify();
-                                                                    },
-                                                                );
-                                                            }),
-                                                        ),
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .flex_col()
-                                                .gap(px(4.0))
-                                                .child(Label::new(
-                                                    "Batch exclusions (comma-separated)",
-                                                ))
-                                                .child(Input::new(&self.bg_upload_exclude_input)),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .flex_col()
-                                                .gap(px(4.0))
-                                                .child(Label::new(
-                                                    "Default HTTP headers (Name: Value; …)",
-                                                ))
-                                                .child(Input::new(&self.bg_upload_headers_input)),
-                                        )
-                                        .child(
-                                            Switch::new("bg-upload-encrypt")
-                                                .checked(encryption)
-                                                .label("Encrypt uploaded files")
-                                                .on_change(move |checked, _, cx| {
-                                                    entity_enc.update(cx, |this, cx| {
-                                                        this.bg_upload_encryption = *checked;
-                                                        cx.notify();
-                                                    });
-                                                }),
+                                                .w_full()
+                                                .flex_shrink_0()
+                                                .text_size(px(12.0))
+                                                .text_color(c.danger)
+                                                .child(err),
                                         )
                                     }),
-                            )
-                            .when_some(bg_err, |d, err| {
-                                d.child(
-                                    div()
-                                        .text_size(px(12.0))
-                                        .text_color(c.danger)
-                                        .child(err),
-                                )
-                            }),
+                            ),
                     )
                     .footer_child(
                         Button::new("bg-upload-cancel")
