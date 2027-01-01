@@ -142,7 +142,7 @@ impl MpvVtable {
                 error_string: sym!(b"mpv_error_string\0", FnMpvErrorString),
                 render_context_create: sym!(b"mpv_render_context_create\0", FnMpvRenderContextCreate),
                 render_context_set_update_cb: sym!(
-                    b"mpv_render_context_set_update_cb\0",
+                    b"mpv_render_context_set_update_callback\0",
                     FnMpvRenderContextSetUpdateCb
                 ),
                 render_context_update: sym!(b"mpv_render_context_update\0", FnMpvRenderContextUpdate),
