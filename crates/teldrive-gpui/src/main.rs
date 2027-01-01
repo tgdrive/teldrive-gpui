@@ -39,8 +39,8 @@ use teldrive_api::{
         FileKind, SharePermission, TelegramCodeVerifyRequest, TelegramCodeVerifyRequestCode,
         TelegramLoginStartRequest, TelegramLoginStartRequestPhoneNumber,
         TelegramPasswordVerifyRequest, TelegramPasswordVerifyRequestPassword,
-        TelegramQrLoginPollRequest, UploadImportRequest, UploadImportSource,
-        UploadImportSourceType,
+        PeriodicJob, PeriodicJobCreate, PeriodicJobUpdate, TelegramQrLoginPollRequest,
+        UploadImportRequest, UploadImportSource, UploadImportSourceType,
     },
 };
 use uuid::Uuid;
@@ -104,6 +104,7 @@ pub enum ActiveModal {
     },
     OpenShareLink,
     BackgroundUpload,
+    PeriodicJobEditor { editing_id: Option<String> },
 }
 
 #[derive(Clone)]
@@ -245,6 +246,19 @@ pub struct TeldriveApp {
     pub bg_upload_advanced_open: bool,
     pub bg_upload_submitting: bool,
     pub bg_upload_error: Option<String>,
+    pub pj_id_input: Entity<InputState>,
+    pub pj_kind_input: Entity<InputState>,
+    pub pj_cron_input: Entity<InputState>,
+    pub pj_timezone_input: Entity<InputState>,
+    pub pj_queue_input: Entity<InputState>,
+    pub pj_tags_input: Entity<InputState>,
+    pub pj_args_input: Entity<InputState>,
+    pub pj_priority: f64,
+    pub pj_max_attempts: f64,
+    pub pj_paused: bool,
+    pub pj_selected_template: String,
+    pub pj_submitting: bool,
+    pub pj_error: Option<String>,
 }
 
 impl TeldriveApp {
@@ -347,6 +361,20 @@ impl TeldriveApp {
             cx.new(|cx| InputState::new(window, cx).placeholder("Document password…"));
         let pdf_page_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Page"));
+        let pj_id_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("e.g. cleanup-stale-uploads"));
+        let pj_kind_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("e.g. uploads.cleanup_stale"));
+        let pj_cron_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("0 0 * * *"));
+        let pj_timezone_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("UTC"));
+        let pj_queue_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("cron"));
+        let pj_tags_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("maintenance, cleanup"));
+        let pj_args_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("{}"));
 
         if start_demo {
             query_client.update(cx, |qc, cx| queries::seed_demo_cache(qc, cx));
@@ -575,6 +603,19 @@ impl TeldriveApp {
             bg_upload_advanced_open: true,
             bg_upload_submitting: false,
             bg_upload_error: None,
+            pj_id_input,
+            pj_kind_input,
+            pj_cron_input,
+            pj_timezone_input,
+            pj_queue_input,
+            pj_tags_input,
+            pj_args_input,
+            pj_priority: 1.0,
+            pj_max_attempts: 25.0,
+            pj_paused: false,
+            pj_selected_template: String::new(),
+            pj_submitting: false,
+            pj_error: None,
         };
         if !start_demo && initial_route == TeldriveRoute::Login && app.api.has_session_cookies() {
             app.restore_persisted_session(cx);
@@ -1440,6 +1481,71 @@ impl TeldriveApp {
         self.active_modal = Some(ActiveModal::BackgroundUpload);
         cx.notify();
     }
+    pub fn open_periodic_job_editor(
+        &mut self,
+        job: Option<&PeriodicJob>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let api = self.api.clone();
+        self.query_client.update(cx, |qc, cx| {
+            let _ = queries::ensure_periodic_job_catalog(qc, api, cx);
+        });
+        if let Some(job) = job {
+            let id = job.id.clone();
+            let kind = job.kind.clone();
+            let cron = job.cron_expression.clone();
+            let tz = job.cron_timezone.clone();
+            let queue = job.queue.clone();
+            let tags = job.tags.join(", ");
+            let args = serde_json::to_string(&job.args).unwrap_or_else(|_| "{}".to_string());
+            self.pj_id_input
+                .update(cx, |i, cx| i.set_value(id.clone(), window, cx));
+            self.pj_kind_input
+                .update(cx, |i, cx| i.set_value(kind.clone(), window, cx));
+            self.pj_cron_input
+                .update(cx, |i, cx| i.set_value(cron, window, cx));
+            self.pj_timezone_input
+                .update(cx, |i, cx| i.set_value(tz, window, cx));
+            self.pj_queue_input
+                .update(cx, |i, cx| i.set_value(queue, window, cx));
+            self.pj_tags_input
+                .update(cx, |i, cx| i.set_value(tags, window, cx));
+            self.pj_args_input
+                .update(cx, |i, cx| i.set_value(args, window, cx));
+            self.pj_priority = (job.priority as f64).clamp(1.0, 4.0);
+            self.pj_max_attempts = (job.max_attempts as f64).max(1.0);
+            self.pj_paused = job.paused;
+            self.pj_selected_template = kind;
+            self.active_modal = Some(ActiveModal::PeriodicJobEditor {
+                editing_id: Some(id),
+            });
+        } else {
+            self.pj_id_input
+                .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+            self.pj_kind_input
+                .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+            self.pj_cron_input
+                .update(cx, |i, cx| i.set_value("0 0 * * *".to_string(), window, cx));
+            self.pj_timezone_input
+                .update(cx, |i, cx| i.set_value("UTC".to_string(), window, cx));
+            self.pj_queue_input
+                .update(cx, |i, cx| i.set_value("cron".to_string(), window, cx));
+            self.pj_tags_input
+                .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+            self.pj_args_input
+                .update(cx, |i, cx| i.set_value("{}".to_string(), window, cx));
+            self.pj_priority = 1.0;
+            self.pj_max_attempts = 25.0;
+            self.pj_paused = false;
+            self.pj_selected_template = String::new();
+            self.active_modal = Some(ActiveModal::PeriodicJobEditor { editing_id: None });
+        }
+        self.pj_submitting = false;
+        self.pj_error = None;
+        self.open_select_id = None;
+        cx.notify();
+    }
 
     pub fn close_modal(&mut self, cx: &mut Context<Self>) {
         self.active_modal = None;
@@ -1450,6 +1556,8 @@ impl TeldriveApp {
         self.public_share_error = None;
         self.bg_upload_error = None;
         self.bg_upload_submitting = false;
+        self.pj_error = None;
+        self.pj_submitting = false;
         self.open_select_id = None;
         cx.notify();
     }
@@ -2147,6 +2255,7 @@ impl Render for TeldriveApp {
                 | TeldriveRoute::Search(_)
                 | TeldriveRoute::Shared(_)
                 | TeldriveRoute::SharedWithMe(_)
+                | TeldriveRoute::Settings(_)
         );
 
         let outlet_px = if is_desktop {
@@ -4759,6 +4868,566 @@ impl Render for TeldriveApp {
                             }),
                     )
                     .into_any_element()
+            }
+            ActiveModal::PeriodicJobEditor { editing_id } => {
+                let is_edit = editing_id.is_some();
+                let editing_id_clone = editing_id.clone();
+                let submitting = self.pj_submitting;
+                let pj_err = self.pj_error.clone();
+                let priority = self.pj_priority;
+                let max_attempts = self.pj_max_attempts;
+                let paused = self.pj_paused;
+                let current_cron = self.pj_cron_input.read(cx).value().trim().to_string();
+                let selected_template = self.pj_selected_template.clone();
+
+                let api_cat = self.api.clone();
+                let catalog_snap = self.query_client.update(cx, |qc, cx| {
+                    queries::ensure_periodic_job_catalog(qc, api_cat, cx)
+                });
+                let templates = catalog_snap
+                    .data
+                    .as_ref()
+                    .map(|cat| cat.templates.clone())
+                    .unwrap_or_default();
+
+                let selected_tpl_idx = templates
+                    .iter()
+                    .position(|t| t.kind == selected_template);
+
+                let entity_tpl_open = entity.clone();
+                let entity_tpl_sel = entity.clone();
+                let entity_bg_click = entity.clone();
+                let entity_priority = entity.clone();
+                let entity_attempts = entity.clone();
+                let entity_paused = entity.clone();
+                let entity_close = entity.clone();
+                let entity_submit = entity.clone();
+
+                let tpl_options: Vec<SharedString> = templates
+                    .iter()
+                    .map(|tpl| SharedString::from(format!("{} ({})", tpl.label, tpl.kind)))
+                    .collect();
+                let templates_for_cb = templates.clone();
+                let tpl_select = Select::new("pj-template-select", tpl_options)
+                    .placeholder(if templates.is_empty() {
+                        "No catalog templates available"
+                    } else {
+                        "Select a template to prefill…"
+                    })
+                    .selected(selected_tpl_idx)
+                    .open(self.open_select_id == Some("pj-template-select"))
+                    .on_toggle(move |_, _, cx| {
+                        entity_tpl_open.update(cx, |this, cx| {
+                            this.toggle_select("pj-template-select", cx);
+                        });
+                    })
+                    .on_select(move |idx, window, cx| {
+                        let idx = *idx;
+                        if let Some(tpl) = templates_for_cb.get(idx).cloned() {
+                            entity_tpl_sel.update(cx, |this, cx| {
+                                this.open_select_id = None;
+                                this.pj_selected_template = tpl.kind.clone();
+                                if !is_edit {
+                                    let cur_id = this.pj_id_input.read(cx).value().trim().to_string();
+                                    let is_known_default = templates_for_cb
+                                        .iter()
+                                        .any(|t| t.default_id == cur_id);
+                                    if cur_id.is_empty() || is_known_default {
+                                        this.pj_id_input.update(cx, |i, cx| {
+                                            i.set_value(tpl.default_id.clone(), window, cx);
+                                        });
+                                    }
+                                }
+                                this.pj_kind_input.update(cx, |i, cx| {
+                                    i.set_value(tpl.kind.clone(), window, cx);
+                                });
+                                let args_json = serde_json::to_string(&tpl.default_args)
+                                    .unwrap_or_else(|_| "{}".to_string());
+                                this.pj_args_input.update(cx, |i, cx| {
+                                    i.set_value(args_json, window, cx);
+                                });
+                                this.pj_queue_input.update(cx, |i, cx| {
+                                    i.set_value(tpl.default_queue.clone(), window, cx);
+                                });
+                                this.pj_cron_input.update(cx, |i, cx| {
+                                    i.set_value(tpl.recommended_cron.clone(), window, cx);
+                                });
+                                this.pj_error = None;
+                                cx.notify();
+                            });
+                        }
+                    });
+
+                let selected_tpl_desc = selected_tpl_idx
+                    .and_then(|idx| templates.get(idx))
+                    .map(|t| t.description.clone());
+
+                let presets: [(&'static str, &'static str, &'static str); 5] = [
+                    ("pj-preset-hourly", "Hourly", "0 * * * *"),
+                    ("pj-preset-2h", "Every 2h", "0 */2 * * *"),
+                    ("pj-preset-6h", "Every 6h", "0 */6 * * *"),
+                    ("pj-preset-daily", "Daily", "0 0 * * *"),
+                    ("pj-preset-weekly", "Weekly", "0 0 * * 0"),
+                ];
+
+                let mut preset_row = div()
+                    .w_full()
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(6.0));
+                for (btn_id, label, expr) in presets {
+                    let is_active = current_cron == expr;
+                    let entity_preset = entity.clone();
+                    let btn = Button::new(btn_id)
+                        .label(label)
+                        .with_size(HeroSize::Sm)
+                        .on_click(move |_, window, cx| {
+                            entity_preset.update(cx, |this, cx| {
+                                this.pj_cron_input.update(cx, |i, cx| {
+                                    i.set_value(expr.to_string(), window, cx);
+                                });
+                                cx.notify();
+                            });
+                        });
+                    preset_row = preset_row.child(if is_active {
+                        btn.primary()
+                    } else {
+                        btn.secondary()
+                    });
+                }
+
+                Modal::new(if is_edit {
+                    "Edit periodic job"
+                } else {
+                    "New periodic job"
+                })
+                .description(if is_edit {
+                    "Update schedule, queue, retries, or arguments."
+                } else {
+                    "Create a recurring background job from a template or custom kind."
+                })
+                .w(px(640.0))
+                .max_w(px(680.0))
+                .on_close({
+                    let entity = entity.clone();
+                    move |_, _, cx| {
+                        entity.update(cx, |this, cx| this.close_modal(cx));
+                    }
+                })
+                .child(
+                    div()
+                        .id("pj-editor-scroll")
+                        .w_full()
+                        .max_h(px(540.0))
+                        .overflow_y_scroll()
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            entity_bg_click.update(cx, |this, cx| {
+                                if this.open_select_id.is_some() {
+                                    this.open_select_id = None;
+                                    cx.notify();
+                                }
+                            });
+                        })
+                        .child(
+                            div()
+                                .w_full()
+                                .flex_shrink_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(14.0))
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(4.0))
+                                        .child(Label::new("Template"))
+                                        .child(tpl_select)
+                                        .when_some(selected_tpl_desc, |d, desc| {
+                                            d.child(
+                                                div()
+                                                    .text_size(px(11.0))
+                                                    .text_color(c.muted)
+                                                    .child(desc),
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .flex_row()
+                                        .gap(px(12.0))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(4.0))
+                                                .child(Label::new("Job ID"))
+                                                .child(
+                                                    Input::new(&self.pj_id_input)
+                                                        .disabled(is_edit),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(4.0))
+                                                .child(Label::new("Job kind"))
+                                                .child(Input::new(&self.pj_kind_input)),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .flex_shrink_0()
+                                        .rounded(px(12.0))
+                                        .border_1()
+                                        .border_color(c.border)
+                                        .bg(c.surface_secondary)
+                                        .p(px(12.0))
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(10.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(12.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(c.foreground)
+                                                .child("Schedule"),
+                                        )
+                                        .child(preset_row)
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .flex_shrink_0()
+                                                .flex()
+                                                .flex_row()
+                                                .gap(px(12.0))
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap(px(4.0))
+                                                        .child(Label::new("Cron expression"))
+                                                        .child(Input::new(&self.pj_cron_input)),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap(px(4.0))
+                                                        .child(Label::new("Timezone"))
+                                                        .child(Input::new(&self.pj_timezone_input)),
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .flex_row()
+                                        .gap(px(12.0))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(4.0))
+                                                .child(Label::new("Queue"))
+                                                .child(Input::new(&self.pj_queue_input)),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(4.0))
+                                                .child(Label::new("Priority (1–4)"))
+                                                .child(
+                                                    NumberField::new("pj-priority", priority)
+                                                        .min(1.0)
+                                                        .max(4.0)
+                                                        .step(1.0)
+                                                        .on_change(move |v, _, cx| {
+                                                            entity_priority.update(cx, |this, cx| {
+                                                                this.pj_priority =
+                                                                    v.round().clamp(1.0, 4.0);
+                                                                cx.notify();
+                                                            });
+                                                        }),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(4.0))
+                                                .child(Label::new("Max attempts"))
+                                                .child(
+                                                    NumberField::new(
+                                                        "pj-max-attempts",
+                                                        max_attempts,
+                                                    )
+                                                    .min(1.0)
+                                                    .max(1000.0)
+                                                    .step(1.0)
+                                                    .on_change(move |v, _, cx| {
+                                                        entity_attempts.update(cx, |this, cx| {
+                                                            this.pj_max_attempts =
+                                                                v.round().clamp(1.0, 1000.0);
+                                                            cx.notify();
+                                                        });
+                                                    }),
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(4.0))
+                                        .child(Label::new("Tags (comma-separated)"))
+                                        .child(Input::new(&self.pj_tags_input)),
+                                )
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(4.0))
+                                        .child(Label::new("Arguments (JSON object)"))
+                                        .child(Input::new(&self.pj_args_input)),
+                                )
+                                .when(!is_edit, |d| {
+                                    d.child(
+                                        Switch::new("pj-create-paused")
+                                            .checked(paused)
+                                            .label("Create paused")
+                                            .on_change(move |checked, _, cx| {
+                                                entity_paused.update(cx, |this, cx| {
+                                                    this.pj_paused = *checked;
+                                                    cx.notify();
+                                                });
+                                            }),
+                                    )
+                                })
+                                .when_some(pj_err, |d, err| {
+                                    d.child(
+                                        div()
+                                            .w_full()
+                                            .flex_shrink_0()
+                                            .text_size(px(12.0))
+                                            .text_color(c.danger)
+                                            .child(err),
+                                    )
+                                }),
+                        ),
+                )
+                .footer_child(
+                    Button::new("pj-editor-cancel")
+                        .label("Cancel")
+                        .ghost()
+                        .disabled(submitting)
+                        .on_click(move |_, _, cx| {
+                            entity_close.update(cx, |this, cx| this.close_modal(cx));
+                        }),
+                )
+                .footer_child(
+                    Button::new("pj-editor-submit")
+                        .label(if submitting {
+                            if is_edit { "Saving…" } else { "Creating…" }
+                        } else if is_edit {
+                            "Save changes"
+                        } else {
+                            "Create job"
+                        })
+                        .primary()
+                        .disabled(submitting)
+                        .on_click(move |_, _, cx| {
+                            let editing_id_submit = editing_id_clone.clone();
+                            entity_submit.update(cx, |this, cx| {
+                                let id = this.pj_id_input.read(cx).value().trim().to_string();
+                                let kind = this.pj_kind_input.read(cx).value().trim().to_string();
+                                let cron = this.pj_cron_input.read(cx).value().trim().to_string();
+                                let tz_raw =
+                                    this.pj_timezone_input.read(cx).value().trim().to_string();
+                                let timezone = if tz_raw.is_empty() {
+                                    "UTC".to_string()
+                                } else {
+                                    tz_raw
+                                };
+                                let queue_raw =
+                                    this.pj_queue_input.read(cx).value().trim().to_string();
+                                let queue = if queue_raw.is_empty() {
+                                    "cron".to_string()
+                                } else {
+                                    queue_raw
+                                };
+                                let tags: Vec<String> = this
+                                    .pj_tags_input
+                                    .read(cx)
+                                    .value()
+                                    .split(',')
+                                    .map(|s| s.trim().to_string())
+                                    .filter(|s| !s.is_empty())
+                                    .collect();
+                                let args_raw =
+                                    this.pj_args_input.read(cx).value().trim().to_string();
+                                let args_text = if args_raw.is_empty() {
+                                    "{}".to_string()
+                                } else {
+                                    args_raw
+                                };
+
+                                if editing_id_submit.is_none() && id.is_empty() {
+                                    this.pj_error = Some("Job ID is required.".to_string());
+                                    cx.notify();
+                                    return;
+                                }
+                                if kind.is_empty() {
+                                    this.pj_error = Some("Job kind is required.".to_string());
+                                    cx.notify();
+                                    return;
+                                }
+                                if cron.is_empty() {
+                                    this.pj_error =
+                                        Some("Cron expression is required.".to_string());
+                                    cx.notify();
+                                    return;
+                                }
+
+                                let args_map =
+                                    match serde_json::from_str::<serde_json::Value>(&args_text) {
+                                        Ok(serde_json::Value::Object(map)) => map,
+                                        Ok(_) => {
+                                            this.pj_error = Some(
+                                                "Arguments must be a valid JSON object ({…})."
+                                                    .to_string(),
+                                            );
+                                            cx.notify();
+                                            return;
+                                        }
+                                        Err(e) => {
+                                            this.pj_error =
+                                                Some(format!("Invalid JSON arguments: {e}"));
+                                            cx.notify();
+                                            return;
+                                        }
+                                    };
+
+                                let priority_i32 = this.pj_priority.round().clamp(1.0, 4.0) as i32;
+                                let max_attempts_i32 =
+                                    this.pj_max_attempts.round().clamp(1.0, 1000.0) as i32;
+                                let paused_val = this.pj_paused;
+                                let api = this.api.clone();
+                                let qc = this.query_client.clone();
+                                this.pj_submitting = true;
+                                this.pj_error = None;
+                                cx.notify();
+
+                                cx.spawn(async move |this, cx| {
+                                    let is_updating = editing_id_submit.is_some();
+                                    let res = gpui_tanstack::tokio_runtime()
+                                        .spawn(async move {
+                                            if let Some(target_id) = editing_id_submit {
+                                                let body = PeriodicJobUpdate {
+                                                    args: args_map,
+                                                    cron_expression: cron,
+                                                    cron_timezone: timezone,
+                                                    kind,
+                                                    max_attempts: max_attempts_i32,
+                                                    paused: None,
+                                                    priority: priority_i32,
+                                                    queue,
+                                                    tags,
+                                                };
+                                                queries::update_periodic_job_direct(
+                                                    api, target_id, body,
+                                                )
+                                                .await
+                                            } else {
+                                                let body = PeriodicJobCreate {
+                                                    args: args_map,
+                                                    cron_expression: cron,
+                                                    cron_timezone: timezone,
+                                                    id,
+                                                    kind,
+                                                    max_attempts: max_attempts_i32,
+                                                    paused: Some(paused_val),
+                                                    priority: priority_i32,
+                                                    queue,
+                                                    tags,
+                                                };
+                                                queries::create_periodic_job_direct(api, body).await
+                                            }
+                                        })
+                                        .await;
+
+                                    let _ = this.update(cx, |app, cx| {
+                                        app.pj_submitting = false;
+                                        match res {
+                                            Ok(Ok(saved)) => {
+                                                qc.update(cx, |qc, cx| {
+                                                    qc.invalidate_prefix(&["periodic-jobs"], cx);
+                                                });
+                                                app.close_modal(cx);
+                                                let msg = if is_updating {
+                                                    format!("Updated periodic job {}", saved.id)
+                                                } else {
+                                                    format!("Created periodic job {}", saved.id)
+                                                };
+                                                app.set_toast(msg, cx);
+                                            }
+                                            Ok(Err(err)) => {
+                                                app.pj_error = Some(err.message.clone());
+                                                app.set_toast(
+                                                    format!(
+                                                        "Failed to save periodic job: {}",
+                                                        err.message
+                                                    ),
+                                                    cx,
+                                                );
+                                                cx.notify();
+                                            }
+                                            Err(err) => {
+                                                let msg = err.to_string();
+                                                app.pj_error = Some(msg.clone());
+                                                app.set_toast(
+                                                    format!("Failed to save periodic job: {msg}"),
+                                                    cx,
+                                                );
+                                                cx.notify();
+                                            }
+                                        }
+                                    });
+                                })
+                                .detach();
+                            });
+                        }),
+                )
+                .into_any_element()
             }
         });
 

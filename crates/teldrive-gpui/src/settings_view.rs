@@ -6,6 +6,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled, Window, div,
     prelude::FluentBuilder as _, px,
 };
+use gpui_base::{Scrollbar, ScrollbarMode};
 use heroui_components::{
     ActiveHeroTheme as _, Alert, Button, ButtonVariant, Card, CardContent, CardDescription,
     CardHeader, CardTitle, Chip, Disableable as _, HeroColor, HeroSize, Input, NumberField,
@@ -266,11 +267,9 @@ pub fn render_settings(
     ];
 
     let mut sub_nav = div()
-        .w(px(240.0))
+        .w_full()
         .flex_shrink_0()
-        .border_r_1()
-        .border_color(c.border)
-        .pr(px(20.0))
+        .pb(px(24.0))
         .flex()
         .flex_col()
         .gap(px(16.0))
@@ -337,6 +336,8 @@ pub fn render_settings(
                         let entity = entity.clone();
                         move |_, _, cx| {
                             entity.update(cx, |this, cx| {
+                                this.main_outlet_scroll
+                                    .set_offset(gpui::point(px(0.0), px(0.0)));
                                 this.navigate(TeldriveRoute::Settings(tab), false, cx);
                             });
                         }
@@ -356,14 +357,48 @@ pub fn render_settings(
     if is_wide {
         div()
             .w_full()
+            .flex_1()
+            .min_h_0()
             .max_w(px(1280.0))
             .mx_auto()
             .flex()
             .flex_row()
-            .items_start()
             .gap(px(24.0))
-            .child(sub_nav)
-            .child(div().flex_1().min_w_0().child(detail))
+            .child(
+                div()
+                    .id("settings-sidebar-scroll")
+                    .w(px(240.0))
+                    .flex_shrink_0()
+                    .h_full()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .border_r_1()
+                    .border_color(c.border)
+                    .pr(px(20.0))
+                    .child(sub_nav),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .h_full()
+                    .child(
+                        div()
+                            .id("settings-content-scroll")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&app.main_outlet_scroll)
+                            .pr(px(14.0))
+                            .pb(px(120.0))
+                            .child(div().w_full().flex_shrink_0().child(detail)),
+                    )
+                    .child(
+                        Scrollbar::vertical(&app.main_outlet_scroll)
+                            .mode(ScrollbarMode::Always),
+                    ),
+            )
             .into_any_element()
     } else {
         let mut pill_bar = div()
@@ -405,6 +440,8 @@ pub fn render_settings(
                             let entity = entity.clone();
                             move |_, _, cx| {
                                 entity.update(cx, |this, cx| {
+                                    this.main_outlet_scroll
+                                        .set_offset(gpui::point(px(0.0), px(0.0)));
                                     this.navigate(TeldriveRoute::Settings(tab), false, cx);
                                 });
                             }
@@ -416,13 +453,36 @@ pub fn render_settings(
         }
         div()
             .w_full()
+            .flex_1()
+            .min_h_0()
             .max_w(px(1280.0))
             .mx_auto()
             .flex()
             .flex_col()
             .gap(px(16.0))
-            .child(pill_bar)
-            .child(div().w_full().min_w_0().child(detail))
+            .child(pill_bar.flex_shrink_0())
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .w_full()
+                    .child(
+                        div()
+                            .id("settings-content-scroll")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&app.main_outlet_scroll)
+                            .pr(px(14.0))
+                            .pb(px(120.0))
+                            .child(div().w_full().flex_shrink_0().child(detail)),
+                    )
+                    .child(
+                        Scrollbar::vertical(&app.main_outlet_scroll)
+                            .mode(ScrollbarMode::Always),
+                    ),
+            )
             .into_any_element()
     }
 }
@@ -444,7 +504,7 @@ fn render_settings_tab_body(
         SettingsTab::Appearance => render_appearance(app, cx),
         SettingsTab::Reader => render_reader(app, cx),
         SettingsTab::Player => render_player(app, cx),
-        SettingsTab::PeriodicJobs => render_periodic_jobs(app, cx),
+        SettingsTab::PeriodicJobs => render_periodic_jobs(app, window, cx),
     }
 }
 
@@ -2569,13 +2629,18 @@ fn render_player(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> AnyEle
         .into_any_element()
 }
 
-fn render_periodic_jobs(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> AnyElement {
+fn render_periodic_jobs(
+    app: &mut TeldriveApp,
+    _window: &mut Window,
+    cx: &mut Context<TeldriveApp>,
+) -> AnyElement {
     let c = cx.hero_theme().colors;
     let api = app.api.clone();
     let entity = cx.entity();
-    let snap = app
-        .query_client
-        .update(cx, |qc, cx| queries::ensure_periodic_jobs(qc, api, cx));
+    let snap = app.query_client.update(cx, |qc, cx| {
+        let _ = queries::ensure_periodic_job_catalog(qc, api.clone(), cx);
+        queries::ensure_periodic_jobs(qc, api, cx)
+    });
 
     let mut cards = div().flex().flex_col().gap(px(12.0));
     if let Some(err) = &snap.error {
@@ -2706,6 +2771,25 @@ fn render_periodic_jobs(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) ->
                                         .items_center()
                                         .gap(px(6.0))
                                         .child(job_icon_btn(
+                                            SharedString::from(format!("pj-edit-{idx}")),
+                                            icons::PENCIL,
+                                            c.foreground,
+                                            c.surface_secondary,
+                                            {
+                                                let entity = entity.clone();
+                                                let job_clone = job.clone();
+                                                move |_, window, cx| {
+                                                    entity.update(cx, |this, cx| {
+                                                        this.open_periodic_job_editor(
+                                                            Some(&job_clone),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    });
+                                                }
+                                            },
+                                        ))
+                                        .child(job_icon_btn(
                                             SharedString::from(format!("pj-run-{idx}")),
                                             icons::PLAY,
                                             c.foreground,
@@ -2819,23 +2903,38 @@ fn render_periodic_jobs(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) ->
         .child(settings_page_header(
             "Periodic Jobs",
             "Manage recurring background maintenance, cleanup, and sync schedules.",
-            vec![Button::new("pj-reset-btn")
-                .label("Reset defaults")
-                .secondary()
-                .with_size(HeroSize::Sm)
-                .on_click({
-                    let entity = entity.clone();
-                    move |_, _, cx| {
-                        entity.update(cx, |this, cx| {
-                            let api = this.api.clone();
-                            this.query_client.update(cx, |qc, cx| {
-                                queries::mutate_reset_periodic_jobs(qc, api, cx);
+            vec![
+                Button::new("pj-reset-btn")
+                    .label("Reset defaults")
+                    .secondary()
+                    .with_size(HeroSize::Sm)
+                    .on_click({
+                        let entity = entity.clone();
+                        move |_, _, cx| {
+                            entity.update(cx, |this, cx| {
+                                let api = this.api.clone();
+                                this.query_client.update(cx, |qc, cx| {
+                                    queries::mutate_reset_periodic_jobs(qc, api, cx);
+                                });
+                                this.set_toast("Resetting periodic jobs to defaults…", cx);
                             });
-                            this.set_toast("Resetting periodic jobs to defaults…", cx);
-                        });
-                    }
-                })
-                .into_any_element()],
+                        }
+                    })
+                    .into_any_element(),
+                Button::new("pj-add-btn")
+                    .label("Add periodic job")
+                    .primary()
+                    .with_size(HeroSize::Sm)
+                    .on_click({
+                        let entity = entity.clone();
+                        move |_, window, cx| {
+                            entity.update(cx, |this, cx| {
+                                this.open_periodic_job_editor(None, window, cx);
+                            });
+                        }
+                    })
+                    .into_any_element(),
+            ],
             cx,
         ))
         .child(cards)

@@ -20,7 +20,8 @@ use teldrive_api::{
         Job, JobAttemptError, JobPage, JobPageMeta, JobQueue, JobQueueList, JobState,
         JobStatistics, ListApiKeysResponse, ListBotsResponse, ListChannelsResponse,
         ListFileSharesResponse, ListFilesPath, ListFilesResponse, ListFilesSearch,
-        ListSessionsResponse, MoveConflictPolicy, NameConflictPolicy, PeriodicJob, PeriodicJobList, PublicShare,
+        ListSessionsResponse, MoveConflictPolicy, NameConflictPolicy, PeriodicJob,
+        PeriodicJobCatalog, PeriodicJobCreate, PeriodicJobList, PeriodicJobUpdate, PublicShare,
         SessionSummary, ShareCreateRequest, ShareCreateRequestPassword, SharePermission, SortOrder,
         SharedWithMeEntry, StorageActivity, StorageChannelStatistic, StorageCleanupStatistics,
         StorageDashboard, StorageGrowthPoint, StorageSummary, UserAdminUpdateRequest, UserProfile,
@@ -111,6 +112,10 @@ pub mod keys {
 
     pub fn periodic_jobs() -> QueryKey {
         QueryKey::new(["periodic-jobs"])
+    }
+
+    pub fn periodic_job_catalog() -> QueryKey {
+        QueryKey::new(["periodic-jobs", "catalog"])
     }
 
     pub fn admin_users() -> QueryKey {
@@ -941,6 +946,28 @@ pub fn ensure_periodic_jobs(
     )
 }
 
+pub fn ensure_periodic_job_catalog(
+    qc: &mut QueryClient,
+    api: TeldriveApi,
+    cx: &mut Context<QueryClient>,
+) -> QuerySnapshot<PeriodicJobCatalog> {
+    qc.ensure_query(
+        keys::periodic_job_catalog(),
+        QueryOptions::default(),
+        move || {
+            let api = api.clone();
+            async move {
+                api.call_with_refresh(|client| async move {
+                    client.get_periodic_job_catalog().await
+                })
+                .await
+                .map_err(api_err)
+            }
+        },
+        cx,
+    )
+}
+
 /// TanStack Router `preload="intent"` + route loader dispatcher.
 pub fn preload_route(
     route: &TeldriveRoute,
@@ -999,7 +1026,8 @@ pub fn preload_route(
                 let _ = ensure_api_keys(qc, api, cx);
             }
             SettingsTab::PeriodicJobs => {
-                let _ = ensure_periodic_jobs(qc, api, cx);
+                let _ = ensure_periodic_jobs(qc, api.clone(), cx);
+                let _ = ensure_periodic_job_catalog(qc, api, cx);
             }
             SettingsTab::Users => {
                 let _ = ensure_admin_users(qc, api, cx);
@@ -2056,6 +2084,32 @@ pub fn mutate_reset_periodic_jobs(
         },
         cx,
     );
+}
+
+/// Direct API call: create a periodic job (returns typed result for inline modal error handling).
+pub async fn create_periodic_job_direct(
+    api: TeldriveApi,
+    body: PeriodicJobCreate,
+) -> Result<PeriodicJob, ApiError> {
+    api.call_with_refresh(|client| {
+        let body = body.clone();
+        async move { client.create_periodic_job(&body).await }
+    })
+    .await
+}
+
+/// Direct API call: update an existing periodic job (returns typed result for inline modal error handling).
+pub async fn update_periodic_job_direct(
+    api: TeldriveApi,
+    job_id: String,
+    body: PeriodicJobUpdate,
+) -> Result<PeriodicJob, ApiError> {
+    api.call_with_refresh(|client| {
+        let job_id = job_id.clone();
+        let body = body.clone();
+        async move { client.update_periodic_job(&job_id, &body).await }
+    })
+    .await
 }
 
 /// Hydrate the real `QueryClient` cache with realistic typed `teldrive_api::types::*`
