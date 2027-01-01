@@ -2,18 +2,21 @@
 //! matching `teldrive/ui/src/components/viewers/pdfjs-reader.tsx`.
 //!
 //! Architecture:
-//! - All page & thumbnail rasterization runs off the UI thread on a dedicated
-//!   background worker thread so clicks, scrolling, and zoom never block GPUI.
-//! - Pages render at exact 1:1 physical device pixel alignment (1 raster texel
-//!   per physical screen pixel, matching `pdfcraft`'s own `ui_scale` rule) for
-//!   razor-sharp text with zero GPU resampling blur.
-//! - Continuous vertical multi-page virtualized viewport with always-visible
-//!   high-contrast scrollbars and live active-page tracking.
+//! - Powered directly by `pdfcraft_render::RenderPool` (shared parsed PDF across
+//!   a bounded worker pool, strict priority queue via `set_queue`, and automatic
+//!   in-flight cancellation of obsolete renders on fast scroll/zoom).
+//! - Progressive instant rendering: visible pages get an immediate fast preview
+//!   pass + parallel full-res pass, plus predictive prefetch of adjacent pages
+//!   so scrolling feels instant with minimal CPU/RAM.
+//! - Byte-budgeted distance+LRU texture cache (96 MiB pages, 16 MiB thumbnails)
+//!   and adaptive zero-idle-CPU background draining.
+//! - Exact 1:1 physical device-pixel alignment (snapped origin + snapped size +
+//!   `ObjectFit::Fill`) so GPUI's linear texture sampler evaluates lossless 1:1
+//!   even under Wayland fractional scaling (e.g. 1.25x on Niri).
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
-use std::thread;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui::{
@@ -25,20 +28,44 @@ use gpui::{
 use gpui_base::{Scrollbar, ScrollbarAxis, ScrollbarMode, ScrollbarStyles};
 use heroui_components::{ActiveHeroTheme as _, Button, HeroSize, Input, InputState, Sizable as _};
 use pdfcraft_render::{
-    DocInfo, OpenError, OutlineItem, PageRenderer, PageText, ReadingColors, ReadingParams,
-    RenderConfig, RenderRequest, RequestKind, effective_scale,
+    DocInfo, OpenError, OutlineItem, PageRenderer, PageText, Pixels, ReadingColors, ReadingParams,
+    RenderConfig, RenderPool, RenderRequest, RequestKind, device_pixels, effective_scale,
 };
 use smallvec::smallvec;
 
 use crate::TeldriveApp;
 use crate::assets::{icon_svg, icons};
 
-const MAX_PAGE_CACHE: usize = 24;
-const MAX_THUMB_CACHE: usize = 64;
+const MAX_PAGE_CACHE_BYTES: usize = 96 * 1024 * 1024;
+const MAX_THUMB_CACHE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_FALLBACK_PAGES: usize = 16;
 const MAX_SEARCH_PAGES: usize = 250;
 const PDF_PT_TO_CSS_PX: f32 = 96.0 / 72.0;
 const PAGE_GAP_PX: f32 = 16.0;
 const CANVAS_PAD_Y: f32 = 24.0;
+
+const TAG_KIND_FULL: u16 = 1;
+const TAG_KIND_PREVIEW: u16 = 2;
+const TAG_KIND_THUMB: u16 = 3;
+
+#[inline]
+fn encode_tag(generation: u32, rotation_deg: u16, kind: u16) -> u64 {
+    ((generation as u64) << 32) | ((rotation_deg as u64) << 16) | (kind as u64)
+}
+
+#[inline]
+fn decode_tag(tag: u64) -> (u32, u16, u16) {
+    let generation = (tag >> 32) as u32;
+    let rotation_deg = ((tag >> 16) & 0xFFFF) as u16;
+    let kind = (tag & 0xFFFF) as u16;
+    (generation, rotation_deg, kind)
+}
+
+#[inline]
+fn snap_to_device_px(css_px: f32, scale_factor: f32) -> f32 {
+    let sf = scale_factor.max(0.5);
+    (css_px * sf).round() / sf
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum PdfReadingMode {
@@ -100,6 +127,16 @@ impl PdfReadingMode {
             Self::Sepia => gpui::hsla(0.11, 0.22, 0.14, 1.0),
         }
     }
+
+    pub fn paper_bg(self) -> gpui::Hsla {
+        match self {
+            Self::Original | Self::BlackOnWhite => gpui::hsla(0.0, 0.0, 0.98, 1.0),
+            Self::WhiteOnBlack => gpui::hsla(0.0, 0.0, 0.08, 1.0),
+            Self::YellowOnBlack => gpui::hsla(0.12, 0.15, 0.08, 1.0),
+            Self::GreenOnBlack => gpui::hsla(0.36, 0.15, 0.08, 1.0),
+            Self::Sepia => gpui::hsla(0.12, 0.45, 0.90, 1.0),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,6 +158,14 @@ struct CachedPage {
     seq: u64,
     width: u32,
     height: u32,
+    bytes: usize,
+    image: Arc<RenderImage>,
+}
+
+#[derive(Clone)]
+struct CachedThumb {
+    seq: u64,
+    bytes: usize,
     image: Arc<RenderImage>,
 }
 
@@ -134,39 +179,21 @@ enum PageRenderSlot {
     Loading,
 }
 
-enum WorkerCmd {
-    LoadDoc {
-        generation: u64,
-        bytes: Arc<Vec<u8>>,
-        password: Option<Arc<str>>,
-        mode: PdfReadingMode,
-    },
-    RenderPage {
-        generation: u64,
-        key: PageCacheKey,
-        scale: f32,
-    },
-    RenderThumb {
-        generation: u64,
-        page: usize,
-        mode: PdfReadingMode,
-        scale_q100: u32,
-        scale: f32,
-    },
-}
-
 struct PdfSharedCache {
-    generation: u64,
+    generation: u32,
+    mode: PdfReadingMode,
     pages: HashMap<PageCacheKey, CachedPage>,
-    /// Most recent rendered image for a given `(page, rotation, mode)` at any zoom,
-    /// kept visible while a new zoom level finishes rendering in the background.
-    fallback_pages: HashMap<(usize, u16, PdfReadingMode), Arc<RenderImage>>,
-    thumbs: HashMap<(usize, PdfReadingMode, u32), Arc<RenderImage>>,
-    pending_pages: HashSet<PageCacheKey>,
-    pending_thumbs: HashSet<(usize, PdfReadingMode, u32)>,
+    total_page_bytes: usize,
+    /// Most recent rendered image (preview or prior zoom) for `(page, rotation, mode)`,
+    /// shown immediately while the crisp full-res render completes in parallel.
+    fallback_pages: HashMap<(usize, u16, PdfReadingMode), (u64, Arc<RenderImage>)>,
+    thumbs: HashMap<(usize, PdfReadingMode, u32), CachedThumb>,
+    total_thumb_bytes: usize,
     text: HashMap<usize, Arc<PageText>>,
+    last_queue: Vec<RenderRequest>,
     seq: u64,
     dirty: Arc<AtomicBool>,
+    has_work: Arc<AtomicBool>,
     notifier_started: bool,
 }
 
@@ -174,197 +201,187 @@ impl Default for PdfSharedCache {
     fn default() -> Self {
         Self {
             generation: 0,
+            mode: PdfReadingMode::Original,
             pages: HashMap::new(),
+            total_page_bytes: 0,
             fallback_pages: HashMap::new(),
             thumbs: HashMap::new(),
-            pending_pages: HashSet::new(),
-            pending_thumbs: HashSet::new(),
+            total_thumb_bytes: 0,
             text: HashMap::new(),
+            last_queue: Vec::new(),
             seq: 0,
             dirty: Arc::new(AtomicBool::new(false)),
+            has_work: Arc::new(AtomicBool::new(false)),
             notifier_started: false,
         }
     }
 }
 
-fn spawn_pdf_worker(shared: Arc<Mutex<PdfSharedCache>>) -> mpsc::Sender<WorkerCmd> {
-    let (tx, rx) = mpsc::channel::<WorkerCmd>();
-    let _ = thread::Builder::new()
-        .name("teldrive-pdf-render".to_string())
-        .spawn(move || {
-            let mut renderer: Option<PageRenderer> = None;
-            let mut active_gen: u64 = 0;
-
-            while let Ok(cmd) = rx.recv() {
-                // Drain queued commands so newer LoadDoc calls supersede stale jobs immediately.
-                let mut batch = vec![cmd];
-                while let Ok(more) = rx.try_recv() {
-                    batch.push(more);
+impl PdfSharedCache {
+    fn evict_pages_if_needed(&mut self, anchor_page: usize) {
+        while self.total_page_bytes > MAX_PAGE_CACHE_BYTES && self.pages.len() > 2 {
+            let victim = self
+                .pages
+                .iter()
+                .max_by_key(|(k, v)| (k.page.abs_diff(anchor_page), u64::MAX - v.seq))
+                .map(|(k, _)| *k);
+            if let Some(key) = victim {
+                if let Some(removed) = self.pages.remove(&key) {
+                    self.total_page_bytes = self.total_page_bytes.saturating_sub(removed.bytes);
                 }
-
-                // If a LoadDoc is in the batch, apply the latest LoadDoc first and drop older-gen work.
-                let mut pending_cmds = Vec::with_capacity(batch.len());
-                for item in batch {
-                    match item {
-                        WorkerCmd::LoadDoc {
-                            generation,
-                            bytes,
-                            password,
-                            mode,
-                        } => {
-                            if generation >= active_gen {
-                                active_gen = generation;
-                                let cfg = RenderConfig {
-                                    password,
-                                    reading_colors: mode.to_reading_colors(),
-                                    ..Default::default()
-                                }
-                                .on_screen();
-                                renderer = Some(PageRenderer::new(bytes, cfg));
-                                pending_cmds.clear();
-                            }
-                        }
-                        other => pending_cmds.push(other),
-                    }
-                }
-
-                for job in pending_cmds {
-                    match job {
-                        WorkerCmd::LoadDoc { .. } => {}
-                        WorkerCmd::RenderPage {
-                            generation,
-                            key,
-                            scale,
-                        } => {
-                            if generation != active_gen {
-                                continue;
-                            }
-                            let is_current = shared
-                                .lock()
-                                .map(|g| g.generation == generation && !g.pages.contains_key(&key))
-                                .unwrap_or(false);
-                            if !is_current {
-                                if let Ok(mut g) = shared.lock() {
-                                    g.pending_pages.remove(&key);
-                                }
-                                continue;
-                            }
-
-                            let rendered = renderer.as_mut().map(|r| {
-                                r.render(RenderRequest {
-                                    page: key.page,
-                                    kind: RequestKind::Pixels,
-                                    tile: None,
-                                    scale,
-                                    tag: generation,
-                                    preview: false,
-                                })
-                            });
-
-                            let built = rendered.and_then(|res| {
-                                if res.error.is_some() || res.width == 0 || res.height == 0 {
-                                    return None;
-                                }
-                                rgba_to_render_image(
-                                    res.width,
-                                    res.height,
-                                    &res.rgba,
-                                    key.rotation_deg,
-                                )
-                            });
-
-                            if let Ok(mut g) = shared.lock() {
-                                g.pending_pages.remove(&key);
-                                if g.generation == generation {
-                                    if let Some((w, h, img_arc)) = built {
-                                        g.seq += 1;
-                                        let seq = g.seq;
-                                        if g.pages.len() >= MAX_PAGE_CACHE
-                                            && let Some(oldest_key) = g
-                                                .pages
-                                                .iter()
-                                                .min_by_key(|(_, entry)| entry.seq)
-                                                .map(|(k, _)| *k)
-                                        {
-                                            g.pages.remove(&oldest_key);
-                                        }
-                                        g.fallback_pages.insert(
-                                            (key.page, key.rotation_deg, key.mode),
-                                            img_arc.clone(),
-                                        );
-                                        g.pages.insert(
-                                            key,
-                                            CachedPage {
-                                                seq,
-                                                width: w,
-                                                height: h,
-                                                image: img_arc,
-                                            },
-                                        );
-                                        g.dirty.store(true, Ordering::Release);
-                                    }
-                                }
-                            }
-                        }
-                        WorkerCmd::RenderThumb {
-                            generation,
-                            page,
-                            mode,
-                            scale_q100,
-                            scale,
-                        } => {
-                            if generation != active_gen {
-                                continue;
-                            }
-                            let tkey = (page, mode, scale_q100);
-                            let is_current = shared
-                                .lock()
-                                .map(|g| g.generation == generation && !g.thumbs.contains_key(&tkey))
-                                .unwrap_or(false);
-                            if !is_current {
-                                if let Ok(mut g) = shared.lock() {
-                                    g.pending_thumbs.remove(&tkey);
-                                }
-                                continue;
-                            }
-
-                            let rendered = renderer.as_mut().map(|r| {
-                                r.render(RenderRequest {
-                                    page,
-                                    kind: RequestKind::Pixels,
-                                    tile: None,
-                                    scale,
-                                    tag: generation,
-                                    preview: true,
-                                })
-                            });
-
-                            let built = rendered.and_then(|res| {
-                                if res.error.is_some() || res.width == 0 || res.height == 0 {
-                                    return None;
-                                }
-                                rgba_to_render_image(res.width, res.height, &res.rgba, 0)
-                                    .map(|(_, _, img_arc)| img_arc)
-                            });
-
-                            if let Ok(mut g) = shared.lock() {
-                                g.pending_thumbs.remove(&tkey);
-                                if g.generation == generation {
-                                    if let Some(img_arc) = built {
-                                        if g.thumbs.len() >= MAX_THUMB_CACHE {
-                                            g.thumbs.clear();
-                                        }
-                                        g.thumbs.insert(tkey, img_arc);
-                                        g.dirty.store(true, Ordering::Release);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+            } else {
+                break;
             }
-        });
-    tx
+        }
+    }
+
+    fn evict_thumbs_if_needed(&mut self, anchor_page: usize) {
+        while self.total_thumb_bytes > MAX_THUMB_CACHE_BYTES && self.thumbs.len() > 4 {
+            let victim = self
+                .thumbs
+                .iter()
+                .max_by_key(|(k, v)| (k.0.abs_diff(anchor_page), u64::MAX - v.seq))
+                .map(|(k, _)| *k);
+            if let Some(key) = victim {
+                if let Some(removed) = self.thumbs.remove(&key) {
+                    self.total_thumb_bytes = self.total_thumb_bytes.saturating_sub(removed.bytes);
+                }
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn insert_fallback(&mut self, key: (usize, u16, PdfReadingMode), image: Arc<RenderImage>) {
+        self.seq += 1;
+        let seq = self.seq;
+        if self.fallback_pages.len() >= MAX_FALLBACK_PAGES
+            && !self.fallback_pages.contains_key(&key)
+            && let Some(oldest) = self
+                .fallback_pages
+                .iter()
+                .min_by_key(|(_, (s, _))| *s)
+                .map(|(k, _)| *k)
+        {
+            self.fallback_pages.remove(&oldest);
+        }
+        self.fallback_pages.insert(key, (seq, image));
+    }
+}
+
+fn pool_thread_count() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(2)
+        .clamp(2, 4)
+}
+
+/// Drain all ready pages from `RenderPool` and convert pixels off the UI thread.
+fn drain_pool_results(
+    pool_slot: &Arc<Mutex<Option<RenderPool>>>,
+    shared: &Arc<Mutex<PdfSharedCache>>,
+    anchor_page: usize,
+) -> bool {
+    let mut completed = Vec::new();
+    if let Ok(guard) = pool_slot.lock()
+        && let Some(ref pool) = *guard
+    {
+        while let Some(res) = pool.try_recv() {
+            completed.push(res);
+        }
+    }
+    if completed.is_empty() {
+        return false;
+    }
+
+    let mut any_inserted = false;
+    for res in completed {
+        if res.error.is_some() || res.width == 0 || res.height == 0 {
+            continue;
+        }
+        let (gen_tag, rotation_deg, kind_tag) = decode_tag(res.request.tag);
+        let cur_gen_mode = shared.lock().ok().map(|g| (g.generation, g.mode));
+        let Some((active_gen, active_mode)) = cur_gen_mode else {
+            continue;
+        };
+        if gen_tag != active_gen {
+            continue;
+        }
+
+        let rot = if kind_tag == TAG_KIND_THUMB {
+            0
+        } else {
+            rotation_deg
+        };
+        let Some((w, h, img_arc)) = pixels_to_render_image(res.width, res.height, res.rgba, rot)
+        else {
+            continue;
+        };
+        let byte_len = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+
+        if let Ok(mut g) = shared.lock() {
+            if g.generation != gen_tag {
+                continue;
+            }
+            let scale_q100 = (res.request.scale * 100.0).round() as u32;
+            match kind_tag {
+                TAG_KIND_FULL => {
+                    let key = PageCacheKey {
+                        page: res.request.page,
+                        scale_q100,
+                        rotation_deg,
+                        mode: active_mode,
+                    };
+                    g.seq += 1;
+                    let seq = g.seq;
+                    if let Some(prev) = g.pages.insert(
+                        key,
+                        CachedPage {
+                            seq,
+                            width: w,
+                            height: h,
+                            bytes: byte_len,
+                            image: img_arc.clone(),
+                        },
+                    ) {
+                        g.total_page_bytes = g.total_page_bytes.saturating_sub(prev.bytes);
+                    }
+                    g.total_page_bytes = g.total_page_bytes.saturating_add(byte_len);
+                    g.insert_fallback((key.page, key.rotation_deg, key.mode), img_arc);
+                    g.evict_pages_if_needed(anchor_page);
+                    any_inserted = true;
+                }
+                TAG_KIND_PREVIEW => {
+                    g.insert_fallback((res.request.page, rotation_deg, active_mode), img_arc);
+                    any_inserted = true;
+                }
+                TAG_KIND_THUMB => {
+                    let tkey = (res.request.page, active_mode, scale_q100);
+                    g.seq += 1;
+                    let seq = g.seq;
+                    if let Some(prev) = g.thumbs.insert(
+                        tkey,
+                        CachedThumb {
+                            seq,
+                            bytes: byte_len,
+                            image: img_arc,
+                        },
+                    ) {
+                        g.total_thumb_bytes = g.total_thumb_bytes.saturating_sub(prev.bytes);
+                    }
+                    g.total_thumb_bytes = g.total_thumb_bytes.saturating_add(byte_len);
+                    g.evict_thumbs_if_needed(anchor_page);
+                    any_inserted = true;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    if any_inserted && let Ok(g) = shared.lock() {
+        g.dirty.store(true, Ordering::Release);
+    }
+    any_inserted
 }
 
 pub struct PdfViewerState {
@@ -377,6 +394,8 @@ pub struct PdfViewerState {
     pub current_page: usize,
     /// Live visible page updated during continuous scrolling (readable from `&self`).
     visible_page: Arc<AtomicUsize>,
+    /// Last observed window scale factor (stored as `scale_factor.to_bits()`) for pre-warming.
+    last_scale_bits: AtomicU32,
     pub zoom: f32,
     pub rotation_deg: u16,
     pub reading_mode: PdfReadingMode,
@@ -390,13 +409,11 @@ pub struct PdfViewerState {
     pub canvas_scroll: ScrollHandle,
     pub sidebar_scroll: ScrollHandle,
     shared: Arc<Mutex<PdfSharedCache>>,
-    worker_tx: mpsc::Sender<WorkerCmd>,
+    pool: Arc<Mutex<Option<RenderPool>>>,
 }
 
 impl Default for PdfViewerState {
     fn default() -> Self {
-        let shared = Arc::new(Mutex::new(PdfSharedCache::default()));
-        let worker_tx = spawn_pdf_worker(shared.clone());
         Self {
             bytes: None,
             doc_info: None,
@@ -406,6 +423,7 @@ impl Default for PdfViewerState {
             error: None,
             current_page: 0,
             visible_page: Arc::new(AtomicUsize::new(0)),
+            last_scale_bits: AtomicU32::new(1.25f32.to_bits()),
             zoom: 1.0,
             rotation_deg: 0,
             reading_mode: PdfReadingMode::Original,
@@ -417,8 +435,8 @@ impl Default for PdfViewerState {
             find_cursor: 0,
             canvas_scroll: ScrollHandle::new(),
             sidebar_scroll: ScrollHandle::new(),
-            shared,
-            worker_tx,
+            shared: Arc::new(Mutex::new(PdfSharedCache::default())),
+            pool: Arc::new(Mutex::new(None)),
         }
     }
 }
@@ -505,27 +523,75 @@ impl PdfViewerState {
             return;
         };
         let generation = if let Ok(mut guard) = self.shared.lock() {
-            guard.generation = guard.generation.wrapping_add(1);
+            guard.generation = guard.generation.wrapping_add(1).max(1);
+            guard.mode = self.reading_mode;
             guard.pages.clear();
+            guard.total_page_bytes = 0;
             guard.fallback_pages.clear();
             guard.thumbs.clear();
-            guard.pending_pages.clear();
-            guard.pending_thumbs.clear();
+            guard.total_thumb_bytes = 0;
+            guard.last_queue.clear();
+            guard.has_work.store(true, Ordering::Release);
             guard.generation
         } else {
             return;
         };
 
-        let _ = self.worker_tx.send(WorkerCmd::LoadDoc {
-            generation,
-            bytes,
+        let cfg = RenderConfig {
             password: self.password.clone(),
-            mode: self.reading_mode,
-        });
+            reading_colors: self.reading_mode.to_reading_colors(),
+            ..Default::default()
+        }
+        .on_screen();
+
+        let new_pool = RenderPool::new(bytes, pool_thread_count(), cfg);
+
+        // Immediately pre-warm initial visible pages before GPUI even paints frame 1.
+        let sf = f32::from_bits(self.last_scale_bits.load(Ordering::Relaxed)).max(1.0);
+        let anchor = self.active_page();
+        let page_count = self.page_count();
+        let mut initial_reqs = Vec::new();
+        for offset in 0..3usize {
+            let p = anchor + offset;
+            if p >= page_count {
+                break;
+            }
+            let full_scale = self.page_render_scale(p, sf);
+            if offset == 0 {
+                let preview_scale = (full_scale * 0.35).clamp(0.35, 0.70);
+                initial_reqs.push(RenderRequest {
+                    page: p,
+                    kind: RequestKind::Pixels,
+                    tile: None,
+                    scale: preview_scale,
+                    tag: encode_tag(generation, self.rotation_deg, TAG_KIND_PREVIEW),
+                    preview: true,
+                });
+            }
+            initial_reqs.push(RenderRequest {
+                page: p,
+                kind: RequestKind::Pixels,
+                tile: None,
+                scale: full_scale,
+                tag: encode_tag(generation, self.rotation_deg, TAG_KIND_FULL),
+                preview: false,
+            });
+        }
+        if !initial_reqs.is_empty() {
+            new_pool.set_queue(initial_reqs.clone());
+            if let Ok(mut g) = self.shared.lock() {
+                g.last_queue = initial_reqs;
+                g.has_work.store(true, Ordering::Release);
+            }
+        }
+
+        if let Ok(mut slot) = self.pool.lock() {
+            *slot = Some(new_pool);
+        }
     }
 
     fn ensure_notifier(&self, cx: &mut Context<TeldriveApp>) {
-        let dirty = {
+        let (dirty, has_work) = {
             let Ok(mut g) = self.shared.lock() else {
                 return;
             };
@@ -533,18 +599,45 @@ impl PdfViewerState {
                 return;
             }
             g.notifier_started = true;
-            g.dirty.clone()
+            (g.dirty.clone(), g.has_work.clone())
         };
         let weak_shared = Arc::downgrade(&self.shared);
+        let weak_pool = Arc::downgrade(&self.pool);
+        let visible_page = self.visible_page.clone();
+
         cx.spawn(async move |this, cx| {
+            let mut idle_ticks: u32 = 0;
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(20))
-                    .await;
-                if weak_shared.upgrade().is_none() {
+                let delay = if has_work.load(Ordering::Acquire) {
+                    Duration::from_millis(8)
+                } else {
+                    Duration::from_millis(80)
+                };
+                cx.background_executor().timer(delay).await;
+
+                let (Some(shared), Some(pool_slot)) = (weak_shared.upgrade(), weak_pool.upgrade())
+                else {
                     break;
+                };
+
+                let anchor = visible_page.load(Ordering::Relaxed);
+                let got_results = cx
+                    .background_executor()
+                    .spawn(async move { drain_pool_results(&pool_slot, &shared, anchor) })
+                    .await;
+
+                if got_results {
+                    idle_ticks = 0;
+                } else if has_work.load(Ordering::Acquire) {
+                    idle_ticks += 1;
+                    // After ~1.5s of no new completions, back off to idle polling.
+                    if idle_ticks > 180 {
+                        has_work.store(false, Ordering::Release);
+                        idle_ticks = 0;
+                    }
                 }
-                if dirty.swap(false, Ordering::AcqRel)
+
+                if (got_results || dirty.swap(false, Ordering::AcqRel))
                     && this.update(cx, |_, cx| cx.notify()).is_err()
                 {
                     break;
@@ -570,31 +663,46 @@ impl PdfViewerState {
         self.canvas_scroll.set_offset(point(px(0.0), px(0.0)));
     }
 
-    fn page_css_size(&self, page: usize) -> (f32, f32) {
+    fn page_render_scale(&self, page: usize, scale_factor: f32) -> f32 {
+        let (pw, ph) = self
+            .doc_info
+            .as_ref()
+            .and_then(|d| d.pages.get(page))
+            .map(|p| (p.width, p.height))
+            .unwrap_or((612.0, 792.0));
+        let desired_scale = self.zoom * PDF_PT_TO_CSS_PX * scale_factor.max(0.5);
+        effective_scale(pw, ph, desired_scale).max(0.5)
+    }
+
+    fn page_css_size(&self, page: usize, scale_factor: f32) -> (f32, f32) {
+        let sf = scale_factor.max(0.5);
         self.doc_info
             .as_ref()
             .and_then(|d| d.pages.get(page))
             .map(|p| {
-                let (pw, ph) = if self.rotation_deg % 180 == 90 {
-                    (p.height, p.width)
+                let rscale = self.page_render_scale(page, sf);
+                let phys_w = device_pixels(p.width, rscale);
+                let phys_h = device_pixels(p.height, rscale);
+                let (w_dp, h_dp) = if self.rotation_deg % 180 == 90 {
+                    (phys_h, phys_w)
                 } else {
-                    (p.width, p.height)
+                    (phys_w, phys_h)
                 };
-                (
-                    (pw * PDF_PT_TO_CSS_PX * self.zoom).max(120.0),
-                    (ph * PDF_PT_TO_CSS_PX * self.zoom).max(120.0),
-                )
+                ((w_dp as f32 / sf).max(120.0), (h_dp as f32 / sf).max(120.0))
             })
             .unwrap_or((680.0, 880.0))
     }
 
     fn page_top_y(&self, page: usize) -> f32 {
-        let mut y = CANVAS_PAD_Y;
+        let sf = f32::from_bits(self.last_scale_bits.load(Ordering::Relaxed)).max(0.5);
+        let pad_y = snap_to_device_px(CANVAS_PAD_Y, sf);
+        let gap_y = snap_to_device_px(PAGE_GAP_PX, sf);
+        let mut y = pad_y;
         for idx in 0..page.min(self.page_count()) {
-            let (_, h) = self.page_css_size(idx);
-            y += h + PAGE_GAP_PX;
+            let (_, h) = self.page_css_size(idx, sf);
+            y += h + gap_y;
         }
-        (y - CANVAS_PAD_Y).max(0.0)
+        (y - pad_y).max(0.0)
     }
 
     fn scroll_to_page(&self, page: usize) {
@@ -839,20 +947,137 @@ impl PdfViewerState {
             .unwrap_or(0)
     }
 
-    /// Non-blocking cache lookup + background render dispatch for a full page.
-    /// Uses exact 1:1 physical device pixel scaling (no forced oversampling)
-    /// so GPUI draws 1 texel per physical screen pixel with zero blur.
-    fn request_or_get_page(&self, page: usize, scale_factor: f32) -> PageRenderSlot {
-        let (pw, ph) = self
-            .doc_info
-            .as_ref()
-            .and_then(|d| d.pages.get(page))
-            .map(|p| (p.width, p.height))
-            .unwrap_or((612.0, 792.0));
+    /// Synchronize `RenderPool`'s strict priority queue with the currently visible
+    /// pages, predictive adjacent prefetch pages, and (if open) visible thumbnails.
+    /// Obsolete in-flight renders are automatically cancelled by `RenderPool::set_queue`.
+    fn sync_render_queue(
+        &self,
+        visible_pages: &[usize],
+        anchor_page: usize,
+        thumb_pages: &[usize],
+        scale_factor: f32,
+    ) {
+        self.last_scale_bits
+            .store(scale_factor.to_bits(), Ordering::Relaxed);
+        let page_count = self.page_count();
+        if page_count == 0 {
+            return;
+        }
 
-        // Exact 1 texel = 1 physical pixel (matches pdfcraft's ui_scale invariant).
-        let desired_scale = self.zoom * PDF_PT_TO_CSS_PX * scale_factor;
-        let render_scale = effective_scale(pw, ph, desired_scale).max(0.5);
+        let Ok(mut g) = self.shared.lock() else {
+            return;
+        };
+        let generation = g.generation;
+        let mode = self.reading_mode;
+        let rot = self.rotation_deg;
+        let mut desired: Vec<RenderRequest> = Vec::with_capacity(visible_pages.len() * 2 + 12);
+
+        // Order visible pages closest to the active page first.
+        let mut ordered_visible: Vec<usize> = visible_pages.to_vec();
+        ordered_visible.sort_by_key(|p| p.abs_diff(anchor_page));
+
+        // 1. Instant fast-preview pass for any visible page with no cached image at all,
+        //    paired with its full-res request right behind it so multi-threaded workers
+        //    paint the preview in ~15ms while full-res finishes right behind it.
+        for &p in &ordered_visible {
+            let full_scale = self.page_render_scale(p, scale_factor);
+            let key = PageCacheKey {
+                page: p,
+                scale_q100: (full_scale * 100.0).round() as u32,
+                rotation_deg: rot,
+                mode,
+            };
+            if g.pages.contains_key(&key) {
+                continue;
+            }
+            let has_fallback = g.fallback_pages.contains_key(&(p, rot, mode));
+            if !has_fallback {
+                let preview_scale = (full_scale * 0.35).clamp(0.35, 0.70);
+                desired.push(RenderRequest {
+                    page: p,
+                    kind: RequestKind::Pixels,
+                    tile: None,
+                    scale: preview_scale,
+                    tag: encode_tag(generation, rot, TAG_KIND_PREVIEW),
+                    preview: true,
+                });
+            }
+            desired.push(RenderRequest {
+                page: p,
+                kind: RequestKind::Pixels,
+                tile: None,
+                scale: full_scale,
+                tag: encode_tag(generation, rot, TAG_KIND_FULL),
+                preview: false,
+            });
+        }
+
+        // 2. Predictive full-res prefetch around active page (forward-biased: +1, -1, +2, +3, -2, +4).
+        let prefetch_offsets: [isize; 6] = [1, -1, 2, 3, -2, 4];
+        for delta in prefetch_offsets {
+            let target = anchor_page as isize + delta;
+            if target < 0 || target as usize >= page_count {
+                continue;
+            }
+            let p = target as usize;
+            if ordered_visible.contains(&p) {
+                continue;
+            }
+            let full_scale = self.page_render_scale(p, scale_factor);
+            let key = PageCacheKey {
+                page: p,
+                scale_q100: (full_scale * 100.0).round() as u32,
+                rotation_deg: rot,
+                mode,
+            };
+            if g.pages.contains_key(&key) {
+                continue;
+            }
+            desired.push(RenderRequest {
+                page: p,
+                kind: RequestKind::Pixels,
+                tile: None,
+                scale: full_scale,
+                tag: encode_tag(generation, rot, TAG_KIND_FULL),
+                preview: false,
+            });
+        }
+
+        // 3. Lowest priority: visible sidebar thumbnails (only when Thumbnails tab is open).
+        if !thumb_pages.is_empty() {
+            let thumb_scale = (0.28 * scale_factor).clamp(0.28, 0.72);
+            let t_scale_q100 = (thumb_scale * 100.0).round() as u32;
+            for &p in thumb_pages {
+                if g.thumbs.contains_key(&(p, mode, t_scale_q100)) {
+                    continue;
+                }
+                desired.push(RenderRequest {
+                    page: p,
+                    kind: RequestKind::Pixels,
+                    tile: None,
+                    scale: thumb_scale,
+                    tag: encode_tag(generation, 0, TAG_KIND_THUMB),
+                    preview: true,
+                });
+            }
+        }
+
+        if desired != g.last_queue {
+            let has_items = !desired.is_empty();
+            g.last_queue = desired.clone();
+            g.has_work.store(has_items, Ordering::Release);
+            drop(g);
+            if let Ok(pool_guard) = self.pool.lock()
+                && let Some(ref pool) = *pool_guard
+            {
+                pool.set_queue(desired);
+            }
+        }
+    }
+
+    /// Non-blocking cache lookup for a full page.
+    fn get_page_slot(&self, page: usize, scale_factor: f32) -> PageRenderSlot {
+        let render_scale = self.page_render_scale(page, scale_factor);
         let key = PageCacheKey {
             page,
             scale_q100: (render_scale * 100.0).round() as u32,
@@ -877,16 +1102,7 @@ impl PdfViewerState {
             }
         }
 
-        if guard.pending_pages.insert(key) {
-            let generation = guard.generation;
-            let _ = self.worker_tx.send(WorkerCmd::RenderPage {
-                generation,
-                key,
-                scale: render_scale,
-            });
-        }
-
-        if let Some(fallback) = guard
+        if let Some((_, fallback)) = guard
             .fallback_pages
             .get(&(page, self.rotation_deg, self.reading_mode))
         {
@@ -896,8 +1112,8 @@ impl PdfViewerState {
         PageRenderSlot::Loading
     }
 
-    /// Non-blocking cache lookup + background render dispatch for a sidebar thumbnail.
-    fn request_or_get_thumb(&self, page: usize, scale_factor: f32) -> Option<Arc<RenderImage>> {
+    /// Non-blocking cache lookup for a sidebar thumbnail.
+    fn get_thumb(&self, page: usize, scale_factor: f32) -> Option<Arc<RenderImage>> {
         let thumb_scale = (0.28 * scale_factor).clamp(0.28, 0.72);
         let scale_q100 = (thumb_scale * 100.0).round() as u32;
         let key = (page, self.reading_mode, scale_q100);
@@ -905,30 +1121,37 @@ impl PdfViewerState {
         let Ok(mut guard) = self.shared.lock() else {
             return None;
         };
-        if let Some(cached) = guard.thumbs.get(&key) {
-            return Some(cached.clone());
-        }
-        if guard.pending_thumbs.insert(key) {
-            let generation = guard.generation;
-            let _ = self.worker_tx.send(WorkerCmd::RenderThumb {
-                generation,
-                page,
-                mode: self.reading_mode,
-                scale_q100,
-                scale: thumb_scale,
-            });
+        if guard.thumbs.contains_key(&key) {
+            guard.seq += 1;
+            let seq = guard.seq;
+            if let Some(entry) = guard.thumbs.get_mut(&key) {
+                entry.seq = seq;
+                return Some(entry.image.clone());
+            }
         }
         None
     }
 }
 
-fn rgba_to_render_image(
+/// Fast RGBA->BGRA conversion taking ownership of `pdfcraft_render::Pixels`
+/// (in-place word swizzle on 0° rotation, zero redundant copy).
+fn pixels_to_render_image(
     width: u32,
     height: u32,
-    rgba_bytes: &[u8],
+    pixels: Pixels,
     rotation_deg: u16,
 ) -> Option<(u32, u32, Arc<RenderImage>)> {
-    let mut img_buf = image::RgbaImage::from_raw(width, height, rgba_bytes.to_vec())?;
+    let mut words = pixels.into_words();
+    // Little-endian RGBA word [R, G, B, A] = 0xAA_BB_GG_RR -> BGRA [B, G, R, A] = 0xAA_RR_GG_BB.
+    for w in &mut words {
+        let v = *w;
+        *w = (v & 0xFF00_FF00) | ((v & 0x00FF_0000) >> 16) | ((v & 0x0000_00FF) << 16);
+    }
+    let mut bytes = Vec::with_capacity(words.len() * 4);
+    for w in words {
+        bytes.extend_from_slice(&w.to_ne_bytes());
+    }
+    let mut img_buf = image::RgbaImage::from_raw(width, height, bytes)?;
     img_buf = match rotation_deg % 360 {
         90 => image::imageops::rotate90(&img_buf),
         180 => image::imageops::rotate180(&img_buf),
@@ -937,10 +1160,6 @@ fn rgba_to_render_image(
     };
     let final_w = img_buf.width();
     let final_h = img_buf.height();
-    // GPUI RenderImage expects BGRA byte order.
-    for pixel in img_buf.pixels_mut() {
-        pixel.0.swap(0, 2);
-    }
     Some((
         final_w,
         final_h,
@@ -1215,12 +1434,14 @@ pub fn render_pdf_viewer(
     let page_count = info.pages.len();
 
     // Compute continuous vertical layout for all pages and derive live active page from scroll.
+    let pad_y = snap_to_device_px(CANVAS_PAD_Y, scale_factor);
+    let gap_y = snap_to_device_px(PAGE_GAP_PX, scale_factor);
     let mut page_layouts: Vec<(f32, f32, f32)> = Vec::with_capacity(page_count);
-    let mut cursor_y = CANVAS_PAD_Y;
+    let mut cursor_y = pad_y;
     for idx in 0..page_count {
-        let (css_w, css_h) = pdf.page_css_size(idx);
+        let (css_w, css_h) = pdf.page_css_size(idx, scale_factor);
         page_layouts.push((cursor_y, css_w, css_h));
-        cursor_y += css_h + PAGE_GAP_PX;
+        cursor_y += css_h + gap_y;
     }
 
     let offset_y: f32 = pdf.canvas_scroll.offset().y.into();
@@ -1859,7 +2080,7 @@ pub fn render_pdf_viewer(
                 let window_end = (window_start + 24).min(page_count);
                 for page_idx in window_start..window_end {
                     let is_active = page_idx == current_page;
-                    let thumb = pdf.request_or_get_thumb(page_idx, scale_factor);
+                    let thumb = pdf.get_thumb(page_idx, scale_factor);
                     let label = info
                         .pages
                         .get(page_idx)
@@ -1966,22 +2187,47 @@ pub fn render_pdf_viewer(
             )
     });
 
-    // 6. Continuous Virtualized Multi-Page Viewport (1:1 Physical Pixels + High-Contrast Scrollbar)
-    let vis_min = (scroll_top - viewport_h * 0.8).max(0.0);
-    let vis_max = scroll_top + viewport_h * 1.8;
+    // 6. Continuous Virtualized Multi-Page Viewport (Exact 1:1 Device-Pixel Snapped + High-Contrast Scrollbar)
+    let vis_min = (scroll_top - viewport_h * 0.5).max(0.0);
+    let vis_max = scroll_top + viewport_h * 1.5;
+
+    let mut visible_pages: Vec<usize> = Vec::with_capacity(6);
+    for (page_idx, &(y_top, _, css_h)) in page_layouts.iter().enumerate() {
+        if (y_top + css_h) >= vis_min && y_top <= vis_max {
+            visible_pages.push(page_idx);
+        }
+    }
+    let thumb_pages: Vec<usize> = if sidebar_tab == Some(PdfSidebarTab::Thumbnails) {
+        let window_start = current_page.saturating_sub(8);
+        let window_end = (window_start + 24).min(page_count);
+        (window_start..window_end).collect()
+    } else {
+        Vec::new()
+    };
+    pdf.sync_render_queue(&visible_pages, current_page, &thumb_pages, scale_factor);
+
+    let bounds_w: f32 = pdf.canvas_scroll.bounds().size.width.into();
+    let pad_x = snap_to_device_px(24.0, scale_factor);
+    let pad_r = snap_to_device_px(32.0, scale_factor);
+    let inner_viewport_w = if bounds_w > 120.0 {
+        (bounds_w - pad_x - pad_r).max(0.0)
+    } else {
+        0.0
+    };
+    let paper_bg = reading_mode.paper_bg();
 
     let mut page_stack = div()
         .id("pdf-page-canvas")
         .size_full()
         .overflow_scroll()
         .track_scroll(&pdf.canvas_scroll)
-        .py(px(CANVAS_PAD_Y))
-        .px(px(28.0))
-        .pr(px(36.0))
+        .py(px(pad_y))
+        .pl(px(pad_x))
+        .pr(px(pad_r))
         .flex()
         .flex_col()
-        .items_center()
-        .gap(px(PAGE_GAP_PX))
+        .items_start()
+        .gap(px(gap_y))
         .on_mouse_down(MouseButton::Left, {
             let preview_focus = preview_focus.clone();
             move |_, window, cx| {
@@ -2017,61 +2263,70 @@ pub fn render_pdf_viewer(
         });
 
     for (page_idx, &(y_top, css_w, css_h)) in page_layouts.iter().enumerate() {
+        // Snap horizontal centering to an exact integer physical device pixel so
+        // GPUI's `snap_bounds` never stretches a 1:1 raster by ±1px.
+        let left_margin = if inner_viewport_w > css_w {
+            let vp_dp = (inner_viewport_w * scale_factor).floor();
+            let page_dp = (css_w * scale_factor).round();
+            ((vp_dp - page_dp).max(0.0) * 0.5).floor() / scale_factor
+        } else {
+            0.0
+        };
+
         let in_window = (y_top + css_h) >= vis_min && y_top <= vis_max;
         if !in_window {
             // Lightweight off-screen placeholder preserving exact document scroll height.
             page_stack = page_stack.child(
                 div()
+                    .ml(px(left_margin))
                     .w(px(css_w))
                     .h(px(css_h))
                     .flex_shrink_0()
-                    .rounded(px(4.0))
                     .bg(gpui::hsla(0.0, 0.0, 1.0, 0.03)),
             );
             continue;
         }
 
-        let slot = pdf.request_or_get_page(page_idx, scale_factor);
+        let slot = pdf.get_page_slot(page_idx, scale_factor);
         let page_el = match slot {
             PageRenderSlot::Exact {
                 width,
                 height,
                 image,
             } => {
-                // Exact 1:1 physical device pixel sizing — zero GPU downsampling blur.
+                // Exact 1:1 physical device pixel sizing + Fill (zero ObjectFit aspect drift).
                 let exact_w = width as f32 / scale_factor;
                 let exact_h = height as f32 / scale_factor;
                 img(image)
                     .w(px(exact_w))
                     .h(px(exact_h))
+                    .object_fit(gpui::ObjectFit::Fill)
                     .into_any_element()
             }
             PageRenderSlot::Fallback(image) => img(image)
                 .w(px(css_w))
                 .h(px(css_h))
-                .object_fit(gpui::ObjectFit::Contain)
+                .object_fit(gpui::ObjectFit::Fill)
                 .into_any_element(),
             PageRenderSlot::Loading => div()
                 .w(px(css_w))
                 .h(px(css_h))
-                .bg(gpui::hsla(0.0, 0.0, 1.0, 0.05))
+                .bg(paper_bg)
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(12.5))
-                .text_color(muted)
-                .child(format!("Rendering page {}…", page_idx + 1))
+                .text_size(px(12.0))
+                .text_color(gpui::hsla(0.0, 0.0, 0.5, 0.35))
+                .child(format!("Page {}", page_idx + 1))
                 .into_any_element(),
         };
 
         page_stack = page_stack.child(
             div()
+                .ml(px(left_margin))
                 .flex_shrink_0()
-                .rounded(px(4.0))
-                .overflow_hidden()
+                .bg(paper_bg)
                 .shadow_lg()
-                .border_1()
-                .border_color(gpui::hsla(0.0, 0.0, 1.0, 0.12))
                 .child(page_el),
         );
     }
