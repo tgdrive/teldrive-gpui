@@ -9,7 +9,7 @@ use gpui_base::{Scrollbar, ScrollbarMode};
 use heroui_components::{
     ActiveHeroTheme as _, Alert, Button, Card, CardDescription, CardHeader,
     CardTitle, Checkbox, Chip, Disableable as _, EmptyState, HeroColor, HeroSize, Input,
-    PopoverCard, ProgressBar, Selectable as _, Sizable as _, Spinner, Tab, Tabs,
+    PopoverCard, ProgressBar, Select, Selectable as _, Sizable as _, Spinner, Tab, Tabs,
 };
 use teldrive_api::types::{
     FileCategory, FileEntry, FileKind, FileSort, SharePermission, SortOrder,
@@ -1981,36 +1981,46 @@ fn render_search(
     let filters_popover = app.search_filters_open.then(|| {
         let mut pop = PopoverCard::new().w(px(300.0)).p(px(14.0)).gap(px(12.0));
 
+        let open_sel = app.open_select_id;
+
         // Type filter (All / Files / Folders)
         let kind_opts: [(Option<FileKind>, &str); 3] = [
             (None, "All"),
             (Some(FileKind::File), "Files"),
             (Some(FileKind::Folder), "Folders"),
         ];
-        let mut kind_row = div().flex().flex_row().flex_wrap().gap(px(6.0));
-        for (idx, (k, lbl)) in kind_opts.into_iter().enumerate() {
-            let active = params.kind == k;
-            kind_row = kind_row.child(
-                Button::new(SharedString::from(format!("sf-kind-{idx}")))
-                    .label(lbl)
-                    .with_size(HeroSize::Sm)
-                    .variant(if active {
-                        heroui_components::ButtonVariant::Primary
-                    } else {
-                        heroui_components::ButtonVariant::Secondary
-                    })
-                    .on_click({
-                        let entity = entity.clone();
-                        let mut next = params.clone();
-                        next.kind = k;
-                        move |_, _, cx| {
-                            entity.update(cx, |this, cx| {
-                                this.navigate(TeldriveRoute::Search(next.clone()), true, cx);
-                            });
-                        }
-                    }),
-            );
-        }
+        let kind_idx = kind_opts
+            .iter()
+            .position(|(k, _)| *k == params.kind)
+            .unwrap_or(0);
+        let kind_row = Select::new(
+            "select-sf-kind",
+            kind_opts.iter().map(|(_, l)| SharedString::from(*l)).collect(),
+        )
+        .selected(Some(kind_idx))
+        .open(open_sel == Some("select-sf-kind"))
+        .on_toggle({
+            let entity = entity.clone();
+            move |_, _, cx| {
+                entity.update(cx, |this, cx| {
+                    this.toggle_select("select-sf-kind", cx);
+                });
+            }
+        })
+        .on_select({
+            let entity = entity.clone();
+            let base = params.clone();
+            move |idx, _, cx| {
+                if let Some(&(k, _)) = kind_opts.get(*idx) {
+                    let mut next = base.clone();
+                    next.kind = k;
+                    entity.update(cx, |this, cx| {
+                        this.open_select_id = None;
+                        this.navigate(TeldriveRoute::Search(next.clone()), true, cx);
+                    });
+                }
+            }
+        });
 
         // Encryption filter
         let enc_opts: [(Option<bool>, &str); 3] = [
@@ -2018,30 +2028,38 @@ fn render_search(
             (Some(true), "Encrypted"),
             (Some(false), "Unencrypted"),
         ];
-        let mut enc_row = div().flex().flex_row().flex_wrap().gap(px(6.0));
-        for (idx, (enc, lbl)) in enc_opts.into_iter().enumerate() {
-            let active = params.encrypted == enc;
-            enc_row = enc_row.child(
-                Button::new(SharedString::from(format!("sf-enc-{idx}")))
-                    .label(lbl)
-                    .with_size(HeroSize::Sm)
-                    .variant(if active {
-                        heroui_components::ButtonVariant::Primary
-                    } else {
-                        heroui_components::ButtonVariant::Secondary
-                    })
-                    .on_click({
-                        let entity = entity.clone();
-                        let mut next = params.clone();
-                        next.encrypted = enc;
-                        move |_, _, cx| {
-                            entity.update(cx, |this, cx| {
-                                this.navigate(TeldriveRoute::Search(next.clone()), true, cx);
-                            });
-                        }
-                    }),
-            );
-        }
+        let enc_idx = enc_opts
+            .iter()
+            .position(|(e, _)| *e == params.encrypted)
+            .unwrap_or(0);
+        let enc_row = Select::new(
+            "select-sf-enc",
+            enc_opts.iter().map(|(_, l)| SharedString::from(*l)).collect(),
+        )
+        .selected(Some(enc_idx))
+        .open(open_sel == Some("select-sf-enc"))
+        .on_toggle({
+            let entity = entity.clone();
+            move |_, _, cx| {
+                entity.update(cx, |this, cx| {
+                    this.toggle_select("select-sf-enc", cx);
+                });
+            }
+        })
+        .on_select({
+            let entity = entity.clone();
+            let base = params.clone();
+            move |idx, _, cx| {
+                if let Some(&(enc, _)) = enc_opts.get(*idx) {
+                    let mut next = base.clone();
+                    next.encrypted = enc;
+                    entity.update(cx, |this, cx| {
+                        this.open_select_id = None;
+                        this.navigate(TeldriveRoute::Search(next.clone()), true, cx);
+                    });
+                }
+            }
+        });
 
         // Category filter
         let cats: [(Option<FileCategory>, &str); 7] = [
@@ -2053,30 +2071,38 @@ fn render_search(
             (Some(FileCategory::Archive), "Archives"),
             (Some(FileCategory::Other), "Other"),
         ];
-        let mut cat_row = div().flex().flex_row().flex_wrap().gap(px(6.0));
-        for (idx, (cat, lbl)) in cats.into_iter().enumerate() {
-            let active = params.category == cat;
-            cat_row = cat_row.child(
-                Button::new(SharedString::from(format!("sf-cat-{idx}")))
-                    .label(lbl)
-                    .with_size(HeroSize::Sm)
-                    .variant(if active {
-                        heroui_components::ButtonVariant::Primary
-                    } else {
-                        heroui_components::ButtonVariant::Secondary
-                    })
-                    .on_click({
-                        let entity = entity.clone();
-                        let mut next = params.clone();
-                        next.category = cat;
-                        move |_, _, cx| {
-                            entity.update(cx, |this, cx| {
-                                this.navigate(TeldriveRoute::Search(next.clone()), true, cx);
-                            });
-                        }
-                    }),
-            );
-        }
+        let cat_idx = cats
+            .iter()
+            .position(|(cat, _)| *cat == params.category)
+            .unwrap_or(0);
+        let cat_row = Select::new(
+            "select-sf-cat",
+            cats.iter().map(|(_, l)| SharedString::from(*l)).collect(),
+        )
+        .selected(Some(cat_idx))
+        .open(open_sel == Some("select-sf-cat"))
+        .on_toggle({
+            let entity = entity.clone();
+            move |_, _, cx| {
+                entity.update(cx, |this, cx| {
+                    this.toggle_select("select-sf-cat", cx);
+                });
+            }
+        })
+        .on_select({
+            let entity = entity.clone();
+            let base = params.clone();
+            move |idx, _, cx| {
+                if let Some(&(cat, _)) = cats.get(*idx) {
+                    let mut next = base.clone();
+                    next.category = cat;
+                    entity.update(cx, |this, cx| {
+                        this.open_select_id = None;
+                        this.navigate(TeldriveRoute::Search(next.clone()), true, cx);
+                    });
+                }
+            }
+        });
 
         pop = pop
             .child(

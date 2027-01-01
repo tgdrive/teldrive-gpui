@@ -9,7 +9,7 @@ use gpui::{
 use heroui_components::{
     ActiveHeroTheme as _, Alert, Button, ButtonVariant, Card, CardContent, CardDescription,
     CardHeader, CardTitle, Chip, Disableable as _, HeroColor, HeroSize, Input, NumberField,
-    Separator, Sizable as _, Spinner, Switch,
+    Select, Separator, Sizable as _, Spinner, Switch,
 };
 use std::str::FromStr;
 use teldrive_api::types::{ApiKeyCreateRequest, ApiKeyCreateRequestName, UserRole};
@@ -1841,30 +1841,40 @@ fn render_uploads(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> AnyEl
     let part_size = app.pref_upload_part_size_mib;
 
     let conflict_opts = [("rename", "Rename"), ("replace", "Replace"), ("fail", "Fail")];
-    let mut conflict_row = div().flex().flex_row().items_center().gap(px(6.0));
-    for (val, lbl) in conflict_opts {
-        let active = conflict == val;
-        conflict_row = conflict_row.child(
-            Button::new(SharedString::from(format!("upload-conflict-{val}")))
-                .label(lbl)
-                .with_size(HeroSize::Sm)
-                .variant(if active {
-                    ButtonVariant::Primary
-                } else {
-                    ButtonVariant::Secondary
-                })
-                .on_click({
-                    let entity = entity.clone();
-                    move |_, _, cx| {
-                        entity.update(cx, |this, cx| {
-                            this.pref_upload_conflict = val;
-                            this.save_prefs();
-                            this.set_toast(format!("Conflict policy set to {lbl}"), cx);
-                        });
-                    }
-                }),
-        );
-    }
+    let conflict_idx = conflict_opts
+        .iter()
+        .position(|(v, _)| *v == conflict)
+        .unwrap_or(0);
+    let conflict_open = app.open_select_id == Some("select-upload-conflict");
+    let conflict_row = div().w(px(190.0)).child(
+        Select::new(
+            "select-upload-conflict",
+            conflict_opts.iter().map(|(_, l)| SharedString::from(*l)).collect(),
+        )
+        .selected(Some(conflict_idx))
+        .open(conflict_open)
+        .on_toggle({
+            let entity = entity.clone();
+            move |_, _, cx| {
+                entity.update(cx, |this, cx| {
+                    this.toggle_select("select-upload-conflict", cx);
+                });
+            }
+        })
+        .on_select({
+            let entity = entity.clone();
+            move |idx, _, cx| {
+                if let Some(&(val, lbl)) = conflict_opts.get(*idx) {
+                    entity.update(cx, |this, cx| {
+                        this.pref_upload_conflict = val;
+                        this.open_select_id = None;
+                        this.save_prefs();
+                        this.set_toast(format!("Conflict policy set to {lbl}"), cx);
+                    });
+                }
+            }
+        }),
+    );
 
     let rows = vec![
         settings_row(
@@ -2050,33 +2060,37 @@ fn render_appearance(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> An
         ("ru", "Русский"),
         ("hi", "हिन्दी"),
     ];
-    let mut lang_grid = div().w_full().flex().flex_row().flex_wrap().gap(px(8.0));
-    for (code, native) in locales {
-        let active = locale == code;
-        lang_grid = lang_grid.child(
-            div().w(px(152.0)).child(
-                Button::new(SharedString::from(format!("app-lang-{code}")))
-                    .label(native)
-                    .with_size(HeroSize::Sm)
-                    .full_width(true)
-                    .variant(if active {
-                        ButtonVariant::Primary
-                    } else {
-                        ButtonVariant::Secondary
-                    })
-                    .on_click({
-                        let entity = entity.clone();
-                        move |_, _, cx| {
-                            entity.update(cx, |this, cx| {
-                                this.pref_locale = code;
-                                this.save_prefs();
-                                this.set_toast(format!("Language set to {native}"), cx);
-                            });
-                        }
-                    }),
-            ),
-        );
-    }
+    let lang_idx = locales.iter().position(|(c, _)| *c == locale).unwrap_or(0);
+    let lang_open = app.open_select_id == Some("select-appearance-lang");
+    let lang_grid = div().w(px(220.0)).child(
+        Select::new(
+            "select-appearance-lang",
+            locales.iter().map(|(_, l)| SharedString::from(*l)).collect(),
+        )
+        .selected(Some(lang_idx))
+        .open(lang_open)
+        .on_toggle({
+            let entity = entity.clone();
+            move |_, _, cx| {
+                entity.update(cx, |this, cx| {
+                    this.toggle_select("select-appearance-lang", cx);
+                });
+            }
+        })
+        .on_select({
+            let entity = entity.clone();
+            move |idx, _, cx| {
+                if let Some(&(code, native)) = locales.get(*idx) {
+                    entity.update(cx, |this, cx| {
+                        this.pref_locale = code;
+                        this.open_select_id = None;
+                        this.save_prefs();
+                        this.set_toast(format!("Language set to {native}"), cx);
+                    });
+                }
+            }
+        }),
+    );
 
     div()
         .flex()
@@ -2213,34 +2227,42 @@ fn render_reader(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> AnyEle
         (512, "512 MB"),
         (1024, "1 GB"),
     ];
-    let mut limit_pills = div().flex().flex_row().flex_wrap().justify_end().gap(px(6.0));
-    for (mib, lbl) in limits {
-        limit_pills = limit_pills.child(
-            Button::new(SharedString::from(format!("reader-limit-{mib}")))
-                .label(lbl)
-                .with_size(HeroSize::Sm)
-                .disabled(!enabled)
-                .variant(if limit == mib {
-                    ButtonVariant::Primary
-                } else {
-                    ButtonVariant::Secondary
-                })
-                .on_click({
-                    let entity = entity.clone();
-                    move |_, _, cx| {
-                        entity.update(cx, |this, cx| {
-                            this.pref_reader_cache_limit_mib = mib;
-                            crate::prefs::trim_reader_cache(mib);
-                            let (files, bytes) = crate::prefs::reader_cache_usage();
-                            this.pref_reader_cache_files = files;
-                            this.pref_reader_cache_bytes = bytes;
-                            this.save_prefs();
-                            cx.notify();
-                        });
-                    }
-                }),
-        );
-    }
+    let limit_idx = limits.iter().position(|(m, _)| *m == limit).unwrap_or(3);
+    let limit_open = app.open_select_id == Some("select-reader-limit");
+    let limit_pills = div().w(px(190.0)).child(
+        Select::new(
+            "select-reader-limit",
+            limits.iter().map(|(_, l)| SharedString::from(*l)).collect(),
+        )
+        .selected(Some(limit_idx))
+        .open(limit_open)
+        .disabled(!enabled)
+        .on_toggle({
+            let entity = entity.clone();
+            move |_, _, cx| {
+                entity.update(cx, |this, cx| {
+                    this.toggle_select("select-reader-limit", cx);
+                });
+            }
+        })
+        .on_select({
+            let entity = entity.clone();
+            move |idx, _, cx| {
+                if let Some(&(mib, _)) = limits.get(*idx) {
+                    entity.update(cx, |this, cx| {
+                        this.pref_reader_cache_limit_mib = mib;
+                        this.open_select_id = None;
+                        crate::prefs::trim_reader_cache(mib);
+                        let (files, bytes) = crate::prefs::reader_cache_usage();
+                        this.pref_reader_cache_files = files;
+                        this.pref_reader_cache_bytes = bytes;
+                        this.save_prefs();
+                        cx.notify();
+                    });
+                }
+            }
+        }),
+    );
 
     let rows = vec![
         settings_row(
@@ -2350,33 +2372,44 @@ fn render_player(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> AnyEle
         _ => 16.0,
     }) * (font_scale / 100.0)) as f32;
 
+    let open_select = app.open_select_id;
     let make_choices = |prefix: &'static str,
                         current: &'static str,
-                        items: &[(&'static str, &'static str)],
+                        items: &'static [(&'static str, &'static str)],
                         on_pick: fn(&mut TeldriveApp, &'static str)| {
-        let mut row = div().flex().flex_row().items_center().gap(px(6.0));
-        for &(val, lbl) in items {
-            row = row.child(
-                Button::new(SharedString::from(format!("{prefix}-{val}")))
-                    .label(lbl)
-                    .with_size(HeroSize::Sm)
-                    .variant(if current == val {
-                        ButtonVariant::Primary
-                    } else {
-                        ButtonVariant::Secondary
-                    })
-                    .on_click({
-                        let entity = entity.clone();
-                        move |_, _, cx| {
+        let selected_idx = items.iter().position(|(v, _)| *v == current).unwrap_or(0);
+        div()
+            .w(px(190.0))
+            .child(
+                Select::new(
+                    prefix,
+                    items.iter().map(|(_, l)| SharedString::from(*l)).collect(),
+                )
+                .selected(Some(selected_idx))
+                .open(open_select == Some(prefix))
+                .on_toggle({
+                    let entity = entity.clone();
+                    move |_, _, cx| {
+                        entity.update(cx, |this, cx| {
+                            this.toggle_select(prefix, cx);
+                        });
+                    }
+                })
+                .on_select({
+                    let entity = entity.clone();
+                    move |idx, _, cx| {
+                        if let Some(&(val, _)) = items.get(*idx) {
                             entity.update(cx, |this, cx| {
                                 on_pick(this, val);
+                                this.open_select_id = None;
+                                this.save_prefs();
                                 cx.notify();
                             });
                         }
-                    }),
-            );
-        }
-        row.into_any_element()
+                    }
+                }),
+            )
+            .into_any_element()
     };
 
     let playback_rows = vec![

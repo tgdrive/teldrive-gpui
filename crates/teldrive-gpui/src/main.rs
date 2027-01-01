@@ -30,7 +30,7 @@ use gpui_base::{Scrollbar, ScrollbarMode};
 use gpui_tanstack::{QueryClient, RouteTransition, Router};
 use heroui_components::{
     ActiveHeroTheme as _, Avatar, Button, Checkbox, Disableable as _, HeroSize, Input, InputState, Kbd, Label, Modal,
-    NumberField, Oklch, PopoverCard, Separator, Sizable as _, Switch, ThemeMode, ToastId,
+    NumberField, Oklch, PopoverCard, Select, Separator, Sizable as _, Switch, ThemeMode, ToastId,
     ToastOptions, ToastPosition, Toaster, ToasterState,
 };
 use teldrive_api::{
@@ -196,6 +196,7 @@ pub struct TeldriveApp {
     pub search_filters_open: bool,
     pub tasks_status_menu_open: bool,
     pub tasks_queues_menu_open: bool,
+    pub open_select_id: Option<&'static str>,
     pub split_secondary_path: String,
     pub storage_range_days: usize,
     pub storage_hovered_day: Option<usize>,
@@ -533,6 +534,7 @@ impl TeldriveApp {
             share_permission: SharePermission::Read,
             share_expiry_days: 7,
             share_created_url: None,
+            open_select_id: None,
             toaster,
             preview: None,
             preview_media_loop_active: false,
@@ -917,6 +919,16 @@ impl TeldriveApp {
         self.tasks_status_menu_open = false;
         self.tasks_queues_menu_open = false;
         self.mobile_sidebar_open = false;
+        self.open_select_id = None;
+    }
+
+    pub fn toggle_select(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        if self.open_select_id == Some(id) {
+            self.open_select_id = None;
+        } else {
+            self.open_select_id = Some(id);
+        }
+        cx.notify();
     }
 
     pub fn reset_login_flow(&mut self, cx: &mut Context<Self>) {
@@ -1438,6 +1450,7 @@ impl TeldriveApp {
         self.public_share_error = None;
         self.bg_upload_error = None;
         self.bg_upload_submitting = false;
+        self.open_select_id = None;
         cx.notify();
     }
 
@@ -2718,6 +2731,100 @@ impl Render for TeldriveApp {
                                             }),
                                     ),
                             )
+                            .child({
+                                let share_perm = self.share_permission;
+                                let share_exp = self.share_expiry_days;
+                                let perm_open = self.open_select_id == Some("select-share-perm");
+                                let exp_open = self.open_select_id == Some("select-share-exp");
+                                let exp_opts: [(u32, &str); 4] = [
+                                    (0, "No expiration"),
+                                    (1, "1 day"),
+                                    (7, "7 days"),
+                                    (30, "30 days"),
+                                ];
+                                let exp_idx = exp_opts
+                                    .iter()
+                                    .position(|(d, _)| *d == share_exp)
+                                    .unwrap_or(2);
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .gap(px(10.0))
+                                    .child(
+                                        div().flex_1().child(
+                                            Select::new(
+                                                "select-share-perm",
+                                                vec!["Viewer".into(), "Editor".into()],
+                                            )
+                                            .label("Permission")
+                                            .selected(Some(if share_perm == SharePermission::Edit {
+                                                1
+                                            } else {
+                                                0
+                                            }))
+                                            .open(perm_open)
+                                            .on_toggle({
+                                                let entity = entity.clone();
+                                                move |_, _, cx| {
+                                                    entity.update(cx, |this, cx| {
+                                                        this.toggle_select("select-share-perm", cx);
+                                                    });
+                                                }
+                                            })
+                                            .on_select({
+                                                let entity = entity.clone();
+                                                move |idx, _, cx| {
+                                                    let idx = *idx;
+                                                    entity.update(cx, |this, cx| {
+                                                        this.share_permission = if idx == 1 {
+                                                            SharePermission::Edit
+                                                        } else {
+                                                            SharePermission::Read
+                                                        };
+                                                        this.open_select_id = None;
+                                                        cx.notify();
+                                                    });
+                                                }
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        div().flex_1().child(
+                                            Select::new(
+                                                "select-share-exp",
+                                                exp_opts
+                                                    .iter()
+                                                    .map(|(_, l)| SharedString::from(*l))
+                                                    .collect(),
+                                            )
+                                            .label("Expiration")
+                                            .selected(Some(exp_idx))
+                                            .open(exp_open)
+                                            .on_toggle({
+                                                let entity = entity.clone();
+                                                move |_, _, cx| {
+                                                    entity.update(cx, |this, cx| {
+                                                        this.toggle_select("select-share-exp", cx);
+                                                    });
+                                                }
+                                            })
+                                            .on_select({
+                                                let entity = entity.clone();
+                                                move |idx, _, cx| {
+                                                    let days = exp_opts
+                                                        .get(*idx)
+                                                        .map(|(d, _)| *d)
+                                                        .unwrap_or(7);
+                                                    entity.update(cx, |this, cx| {
+                                                        this.share_expiry_days = days;
+                                                        this.open_select_id = None;
+                                                        cx.notify();
+                                                    });
+                                                }
+                                            }),
+                                        ),
+                                    )
+                            })
                             .child(
                                 div()
                                     .flex()
@@ -2882,30 +2989,50 @@ impl Render for TeldriveApp {
                                                         ),
                                                 )
                                                 .child(
-                                                    Button::new("share-grant-perm-toggle")
-                                                        .label(if grant_perm == SharePermission::Edit {
-                                                            "Edit"
-                                                        } else {
-                                                            "Read"
-                                                        })
-                                                        .secondary()
-                                                        .with_size(HeroSize::Sm)
-                                                        .on_click({
+                                                    div().w(px(110.0)).child(
+                                                        Select::new(
+                                                            "select-share-grant-perm",
+                                                            vec!["Viewer".into(), "Editor".into()],
+                                                        )
+                                                        .selected(Some(
+                                                            if grant_perm == SharePermission::Edit {
+                                                                1
+                                                            } else {
+                                                                0
+                                                            },
+                                                        ))
+                                                        .open(
+                                                            self.open_select_id
+                                                                == Some("select-share-grant-perm"),
+                                                        )
+                                                        .on_toggle({
                                                             let entity = entity.clone();
                                                             move |_, _, cx| {
                                                                 entity.update(cx, |this, cx| {
+                                                                    this.toggle_select(
+                                                                        "select-share-grant-perm",
+                                                                        cx,
+                                                                    );
+                                                                });
+                                                            }
+                                                        })
+                                                        .on_select({
+                                                            let entity = entity.clone();
+                                                            move |idx, _, cx| {
+                                                                let idx = *idx;
+                                                                entity.update(cx, |this, cx| {
                                                                     this.share_grant_permission =
-                                                                        if this.share_grant_permission
-                                                                            == SharePermission::Edit
-                                                                        {
-                                                                            SharePermission::Read
-                                                                        } else {
+                                                                        if idx == 1 {
                                                                             SharePermission::Edit
+                                                                        } else {
+                                                                            SharePermission::Read
                                                                         };
+                                                                    this.open_select_id = None;
                                                                     cx.notify();
                                                                 });
                                                             }
                                                         }),
+                                                    ),
                                                 )
                                                 .child(
                                                     Button::new("share-grant-add-btn")
