@@ -3,7 +3,8 @@
 //! Teldrive's web UI (`teldrive/ui/src/styles/globals.css`) layers warm terracotta (light)
 //! and warm cinema gold (dark) OKLCH tokens directly onto `@heroui/styles`.
 
-use gpui::{App, Hsla};
+use gpui::{App, Hsla, px, transparent_black};
+use gpui_base::{ScrollbarMode, ScrollbarStyles, ScrollbarTheme};
 use heroui_components::{HeroPalette, HeroTheme, Oklch, ThemeMode};
 
 /// Exact Teldrive Light theme from `teldrive/ui/src/styles/globals.css` (`:root`).
@@ -67,11 +68,51 @@ pub fn teldrive_dark_theme() -> HeroTheme {
 }
 
 pub fn apply_teldrive_theme(dark: bool, cx: &mut App) {
-    if dark {
-        teldrive_dark_theme().apply(cx);
+    let theme = if dark {
+        teldrive_dark_theme()
     } else {
-        teldrive_light_theme().apply(cx);
-    }
+        teldrive_light_theme()
+    };
+    let accent = theme.colors.accent;
+    theme.apply(cx);
+    apply_teldrive_scrollbar_theme(accent, cx);
+}
+
+/// Global scrollbar styling matching `teldrive/ui/src/styles/globals.css`:
+/// `size-1.5` (6px), transparent track, `rounded-full` `bg-accent/40`, `hover:bg-accent/60`.
+pub fn apply_teldrive_scrollbar_theme(accent: Hsla, cx: &mut App) {
+    let thumb_idle = Hsla { a: 0.40, ..accent };
+    let thumb_hover = Hsla { a: 0.60, ..accent };
+    let thumb_active = Hsla { a: 0.80, ..accent };
+    let clear = transparent_black();
+
+    let styles = ScrollbarStyles::default()
+        .track(|t| t.bg(clear).border_color(clear).width(px(10.0)))
+        .track_hover(|t| t.bg(clear).border_color(clear))
+        .track_active(|t| t.bg(clear).border_color(clear))
+        .thumb(|t| {
+            t.bg(thumb_idle)
+                .width(px(6.0))
+                .inset(px(2.0))
+                .radius(px(999.0))
+                .min_length(px(36.0))
+        })
+        .thumb_hover(|t| {
+            t.bg(thumb_hover)
+                .width(px(6.0))
+                .inset(px(2.0))
+                .radius(px(999.0))
+        })
+        .thumb_active(|t| {
+            t.bg(thumb_active)
+                .width(px(6.0))
+                .inset(px(2.0))
+                .radius(px(999.0))
+        });
+
+    gpui_base::Theme::global_mut(cx).scrollbar = ScrollbarTheme::new()
+        .with_mode(ScrollbarMode::Always)
+        .with_styles(styles);
 }
 
 /// Exact `--sidebar` token from `teldrive/ui/src/styles/globals.css`.

@@ -107,7 +107,8 @@ chmod +x /tmp/teldrive-gpui
 WL_LIB=$(dirname $(find /nix/store -maxdepth 3 -name 'libwayland-client.so.0' 2>/dev/null | head -n1))
 XKB_LIB=$(dirname $(find /nix/store -maxdepth 3 -name 'libxkbcommon.so.0' 2>/dev/null | head -n1))
 VK_LIB=$(dirname $(find /nix/store -maxdepth 3 -name 'libvulkan.so.1' 2>/dev/null | head -n1))
-export LD_LIBRARY_PATH="/run/opengl-driver/lib:${WL_LIB}:${XKB_LIB}:${VK_LIB}"
+MPV_LIB=$(dirname $(find /nix/store -maxdepth 3 -name 'libmpv.so.2' 2>/dev/null | head -n1))
+export LD_LIBRARY_PATH="/run/opengl-driver/lib:/run/current-system/sw/share/nix-ld/lib:${WL_LIB}:${XKB_LIB}:${VK_LIB}:${MPV_LIB}"
 export XDG_RUNTIME_DIR="/run/user/$(id -u)"
 export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-1}"
 if [ ! -S "${XDG_RUNTIME_DIR}/${WAYLAND_DISPLAY}" ]; then

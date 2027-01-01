@@ -25,7 +25,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled, StyledImage as _, Window, div, img, point,
     prelude::FluentBuilder as _, px,
 };
-use gpui_base::{Scrollbar, ScrollbarAxis, ScrollbarMode, ScrollbarStyles};
+use gpui_base::{Scrollbar, ScrollbarAxis, ScrollbarMode};
 use heroui_components::{ActiveHeroTheme as _, Button, HeroSize, Input, InputState, Sizable as _};
 use pdfcraft_render::{
     DocInfo, OpenError, OutlineItem, PageRenderer, PageText, Pixels, ReadingColors, ReadingParams,
@@ -1167,22 +1167,6 @@ fn pixels_to_render_image(
     ))
 }
 
-fn dark_scrollbar_styles(s: ScrollbarStyles) -> ScrollbarStyles {
-    s.track(|t| {
-        t.bg(gpui::hsla(0.0, 0.0, 1.0, 0.07))
-            .border_color(gpui::hsla(0.0, 0.0, 1.0, 0.12))
-            .width(px(12.0))
-    })
-    .thumb(|t| {
-        t.bg(gpui::hsla(0.0, 0.0, 1.0, 0.44))
-            .width(px(8.0))
-            .inset(px(2.0))
-            .radius(px(4.0))
-            .min_length(px(36.0))
-    })
-    .thumb_hover(|t| t.bg(gpui::hsla(0.0, 0.0, 1.0, 0.64)))
-    .thumb_active(|t| t.bg(gpui::hsla(0.0, 0.0, 1.0, 0.82)))
-}
 
 struct OutlineRow {
     path: Vec<usize>,
@@ -2181,8 +2165,7 @@ pub fn render_pdf_viewer(
                     .child(list)
                     .child(
                         Scrollbar::vertical(&pdf.sidebar_scroll)
-                            .mode(ScrollbarMode::Always)
-                            .styles(dark_scrollbar_styles),
+                            .mode(ScrollbarMode::Always),
                     ),
             )
     });
@@ -2341,8 +2324,7 @@ pub fn render_pdf_viewer(
         .child(
             Scrollbar::new(&pdf.canvas_scroll)
                 .axis(ScrollbarAxis::Both)
-                .mode(ScrollbarMode::Always)
-                .styles(dark_scrollbar_styles),
+                .mode(ScrollbarMode::Always),
         );
 
     div()
