@@ -642,6 +642,11 @@ pub fn handle_preview_key_down(
                     cx.notify();
                     return true;
                 }
+                "a" if item.kind == ViewerKind::Video => {
+                    p.video.cycle_aspect_ratio();
+                    cx.notify();
+                    return true;
+                }
                 "home" => {
                     if let Some(ref engine) = p.video.engine {
                         engine.seek_absolute(0.0);

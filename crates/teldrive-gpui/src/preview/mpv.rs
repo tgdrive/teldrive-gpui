@@ -302,6 +302,53 @@ impl Default for MpvSnapshot {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum AspectRatioPreset {
+    #[default]
+    Default,
+    Fill,
+    Stretch,
+    Ratio16_9,
+    Ratio16_10,
+    Ratio4_3,
+    Ratio21_9,
+    Ratio239_1,
+    Ratio1_1,
+}
+
+impl AspectRatioPreset {
+    pub const ALL: &'static [Self] = &[
+        Self::Default,
+        Self::Fill,
+        Self::Stretch,
+        Self::Ratio16_9,
+        Self::Ratio16_10,
+        Self::Ratio4_3,
+        Self::Ratio21_9,
+        Self::Ratio239_1,
+        Self::Ratio1_1,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Default => "Default",
+            Self::Fill => "Fill (Crop)",
+            Self::Stretch => "Stretch",
+            Self::Ratio16_9 => "16:9",
+            Self::Ratio16_10 => "16:10",
+            Self::Ratio4_3 => "4:3",
+            Self::Ratio21_9 => "21:9",
+            Self::Ratio239_1 => "2.39:1",
+            Self::Ratio1_1 => "1:1",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        let idx = Self::ALL.iter().position(|&p| p == self).unwrap_or(0);
+        Self::ALL[(idx + 1) % Self::ALL.len()]
+    }
+}
+
 pub struct MpvEngine {
     vt: Arc<MpvVtable>,
     handle: *mut MpvHandle,
@@ -796,6 +843,56 @@ impl MpvEngine {
         }
         self.set_property_f64("sub-delay", cfg.delay_secs);
         self.set_property_i64("sub-pos", (92 - cfg.pos_percent).clamp(10, 96));
+    }
+
+    pub fn set_aspect_ratio(&self, preset: AspectRatioPreset) {
+        match preset {
+            AspectRatioPreset::Default => {
+                self.set_property_str("video-aspect-override", "-1");
+                self.set_property_f64("panscan", 0.0);
+                self.set_property_str("keepaspect", "yes");
+            }
+            AspectRatioPreset::Fill => {
+                self.set_property_str("video-aspect-override", "-1");
+                self.set_property_f64("panscan", 1.0);
+                self.set_property_str("keepaspect", "yes");
+            }
+            AspectRatioPreset::Stretch => {
+                self.set_property_str("video-aspect-override", "-1");
+                self.set_property_f64("panscan", 0.0);
+                self.set_property_str("keepaspect", "no");
+            }
+            AspectRatioPreset::Ratio16_9 => {
+                self.set_property_str("video-aspect-override", "16:9");
+                self.set_property_f64("panscan", 0.0);
+                self.set_property_str("keepaspect", "yes");
+            }
+            AspectRatioPreset::Ratio16_10 => {
+                self.set_property_str("video-aspect-override", "16:10");
+                self.set_property_f64("panscan", 0.0);
+                self.set_property_str("keepaspect", "yes");
+            }
+            AspectRatioPreset::Ratio4_3 => {
+                self.set_property_str("video-aspect-override", "4:3");
+                self.set_property_f64("panscan", 0.0);
+                self.set_property_str("keepaspect", "yes");
+            }
+            AspectRatioPreset::Ratio21_9 => {
+                self.set_property_str("video-aspect-override", "21:9");
+                self.set_property_f64("panscan", 0.0);
+                self.set_property_str("keepaspect", "yes");
+            }
+            AspectRatioPreset::Ratio239_1 => {
+                self.set_property_str("video-aspect-override", "2.39:1");
+                self.set_property_f64("panscan", 0.0);
+                self.set_property_str("keepaspect", "yes");
+            }
+            AspectRatioPreset::Ratio1_1 => {
+                self.set_property_str("video-aspect-override", "1:1");
+                self.set_property_f64("panscan", 0.0);
+                self.set_property_str("keepaspect", "yes");
+            }
+        }
     }
 
     pub fn poll_snapshot(&mut self) -> MpvSnapshot {

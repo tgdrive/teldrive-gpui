@@ -22,7 +22,7 @@ use heroui_components::ActiveHeroTheme as _;
 
 use crate::TeldriveApp;
 use crate::assets::{icon_svg, icons};
-use crate::preview::mpv::{CaptionStyleConfig, MpvEngine, MpvSnapshot};
+use crate::preview::mpv::{AspectRatioPreset, CaptionStyleConfig, MpvEngine, MpvSnapshot};
 
 pub const PLAYBACK_RATES: &[f64] = &[0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 
@@ -31,6 +31,7 @@ pub enum SettingsSubmenu {
     Root,
     Audio,
     Speed,
+    AspectRatio,
     Subtitles,
     CaptionStyle,
 }
@@ -52,6 +53,8 @@ pub struct VideoPlayerState {
     pub last_sid: Option<i64>,
     pub last_snapshot_poll: Option<Instant>,
     pub gpu_surface_was_ready: bool,
+    pub aspect_ratio: AspectRatioPreset,
+    pub osd_message: Option<(String, Instant)>,
 }
 
 impl Default for VideoPlayerState {
@@ -79,6 +82,8 @@ impl VideoPlayerState {
             last_sid: None,
             last_snapshot_poll: None,
             gpu_surface_was_ready: false,
+            aspect_ratio: AspectRatioPreset::Default,
+            osd_message: None,
         }
     }
 
@@ -92,6 +97,8 @@ impl VideoPlayerState {
     ) {
         self.last_snapshot_poll = None;
         self.gpu_surface_was_ready = false;
+        self.aspect_ratio = AspectRatioPreset::Default;
+        self.osd_message = None;
         self.engine = None;
         self.snapshot = MpvSnapshot::default();
         self.stream_url = url.clone();
@@ -133,6 +140,8 @@ impl VideoPlayerState {
         self.engine = None;
         self.last_snapshot_poll = None;
         self.gpu_surface_was_ready = false;
+        self.aspect_ratio = AspectRatioPreset::Default;
+        self.osd_message = None;
         self.snapshot = MpvSnapshot::default();
         self.settings_menu = None;
         self.context_menu_pos = None;
@@ -179,6 +188,30 @@ impl VideoPlayerState {
             || self.volume_popover_open
             || self.settings_menu.is_some()
             || self.last_activity.elapsed() < Duration::from_secs(3)
+    }
+
+    pub fn set_aspect_ratio(&mut self, preset: AspectRatioPreset) {
+        self.aspect_ratio = preset;
+        if let Some(ref engine) = self.engine {
+            engine.set_aspect_ratio(preset);
+        }
+        self.osd_message = Some((format!("Aspect Ratio: {}", preset.label()), Instant::now()));
+    }
+
+    pub fn cycle_aspect_ratio(&mut self) -> AspectRatioPreset {
+        let next = self.aspect_ratio.next();
+        self.set_aspect_ratio(next);
+        next
+    }
+
+    pub fn active_osd_text(&self) -> Option<&str> {
+        self.osd_message.as_ref().and_then(|(msg, ts)| {
+            if ts.elapsed() < Duration::from_millis(1600) {
+                Some(msg.as_str())
+            } else {
+                None
+            }
+        })
     }
 
     pub fn toggle_captions(&mut self) {
@@ -436,6 +469,32 @@ pub fn render_video_player(
                                 .text_color(fg)
                                 .child("Buffering…"),
                         ),
+                ),
+        );
+    }
+
+    // Brief VLC-style OSD pill (e.g. Aspect Ratio cycling via 'A')
+    if let Some(osd_text) = st.active_osd_text() {
+        stage = stage.child(
+            div()
+                .absolute()
+                .top(px(68.0))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .px(px(16.0))
+                        .py(px(8.0))
+                        .rounded_full()
+                        .bg(glass_bg)
+                        .border_1()
+                        .border_color(glass_border)
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(fg)
+                        .child(osd_text.to_string()),
                 ),
         );
     }
@@ -1043,7 +1102,8 @@ fn render_settings_popover(
     let Some(preview) = app.preview.as_ref() else {
         return div().into_any_element();
     };
-    let snap = &preview.video.snapshot;
+    let st = &preview.video;
+    let snap = &st.snapshot;
 
     let mut panel = div()
         .id("vjs-settings-popover")
@@ -1125,6 +1185,27 @@ fn render_settings_popover(
                     },
                 ))
                 .child(menu_row(
+                    "vjs-menu-aspect",
+                    "Aspect Ratio",
+                    Some(st.aspect_ratio.label().to_string()),
+                    false,
+                    fg,
+                    muted,
+                    hover_bg,
+                    accent,
+                    {
+                        let entity = entity.clone();
+                        move |_, _, cx| {
+                            entity.update(cx, |this, cx| {
+                                if let Some(ref mut p) = this.preview {
+                                    p.video.settings_menu = Some(SettingsSubmenu::AspectRatio);
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    },
+                ))
+                .child(menu_row(
                     "vjs-menu-subs",
                     "Subtitles",
                     Some(sub_label),
@@ -1193,6 +1274,34 @@ fn render_settings_popover(
                                     && let Some(ref engine) = p.video.engine
                                 {
                                     engine.set_speed(rate);
+                                    p.video.settings_menu = Some(SettingsSubmenu::Root);
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    },
+                ));
+            }
+        }
+        SettingsSubmenu::AspectRatio => {
+            panel = panel.child(submenu_header("Aspect Ratio", fg, hover_bg, entity.clone()));
+            for (idx, &preset) in AspectRatioPreset::ALL.iter().enumerate() {
+                let active = st.aspect_ratio == preset;
+                panel = panel.child(menu_row(
+                    SharedString::from(format!("vjs-aspect-{idx}")),
+                    preset.label(),
+                    None,
+                    active,
+                    fg,
+                    muted,
+                    hover_bg,
+                    accent,
+                    {
+                        let entity = entity.clone();
+                        move |_, _, cx| {
+                            entity.update(cx, |this, cx| {
+                                if let Some(ref mut p) = this.preview {
+                                    p.video.set_aspect_ratio(preset);
                                     p.video.settings_menu = Some(SettingsSubmenu::Root);
                                     cx.notify();
                                 }
