@@ -30,3 +30,15 @@ bytes = "1"
 image = "0.25"
 libloading = "0.8"
 smallvec = "1"
+pdfcraft-render = { git = "https://github.com/storytold/pdfcraft", branch = "main" }
+
+[patch.crates-io]
+hayro = { git = "https://github.com/storytold/craft-libs", rev = "6dc4623c5cd93888bba2a22743e715eee46ae3df" }
+hayro-interpret = { git = "https://github.com/storytold/craft-libs", rev = "6dc4623c5cd93888bba2a22743e715eee46ae3df" }
+hayro-syntax = { git = "https://github.com/storytold/craft-libs", rev = "6dc4623c5cd93888bba2a22743e715eee46ae3df" }
+hayro-jbig2 = { git = "https://github.com/storytold/craft-libs", rev = "6dc4623c5cd93888bba2a22743e715eee46ae3df" }
+hayro-cmap = { git = "https://github.com/storytold/craft-libs", rev = "6dc4623c5cd93888bba2a22743e715eee46ae3df" }
+hayro-postscript = { git = "https://github.com/storytold/craft-libs", rev = "6dc4623c5cd93888bba2a22743e715eee46ae3df" }
+lopdf = { git = "https://github.com/storytold/pdfcraft", branch = "main" }
+vello_common = { git = "https://github.com/storytold/pdfcraft", branch = "main" }
+vello_cpu = { git = "https://github.com/storytold/pdfcraft", branch = "main" }

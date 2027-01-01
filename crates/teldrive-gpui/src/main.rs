@@ -269,7 +269,10 @@ impl TeldriveApp {
         cx.observe(&preview_find_input, |this, input, cx| {
             let text = input.read(cx).value().to_string();
             if let Some(ref mut p) = this.preview {
-                p.code.set_find_query(text);
+                match p.current_item().map(|i| i.kind) {
+                    Some(preview::ViewerKind::Pdf) => p.pdf.set_find_query(text),
+                    _ => p.code.set_find_query(text),
+                }
                 cx.notify();
             }
         })

@@ -435,6 +435,11 @@ pub fn handle_preview_key_down(
                 cx.notify();
                 return true;
             }
+            if p.pdf.find_open {
+                p.pdf.find_open = false;
+                cx.notify();
+                return true;
+            }
         }
         app.close_preview(cx);
         return true;
@@ -592,6 +597,50 @@ pub fn handle_preview_key_down(
                 }
                 "r" => {
                     p.image.rotate_cw();
+                    cx.notify();
+                    return true;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // PDF Reader hotkeys
+    if item.kind == ViewerKind::Pdf {
+        if let Some(ref mut p) = app.preview {
+            match key {
+                "left" | "pageup" => {
+                    p.pdf.prev_page();
+                    cx.notify();
+                    return true;
+                }
+                "right" | "pagedown" => {
+                    p.pdf.next_page();
+                    cx.notify();
+                    return true;
+                }
+                "+" | "=" => {
+                    p.pdf.zoom_in();
+                    cx.notify();
+                    return true;
+                }
+                "-" => {
+                    p.pdf.zoom_out();
+                    cx.notify();
+                    return true;
+                }
+                "0" => {
+                    p.pdf.reset_zoom();
+                    cx.notify();
+                    return true;
+                }
+                "r" => {
+                    p.pdf.rotate_cw();
+                    cx.notify();
+                    return true;
+                }
+                "f" if event.keystroke.modifiers.control || event.keystroke.modifiers.platform => {
+                    p.pdf.toggle_find();
                     cx.notify();
                     return true;
                 }
@@ -861,7 +910,13 @@ pub fn render_preview_overlay(
             }
             ViewerKind::Video => video_skin::render_video_player(app, window, cx),
             ViewerKind::Audio => audio_viewer::render_audio_viewer(app, window, cx),
-            ViewerKind::Pdf => pdf_viewer::render_pdf_viewer(app, window, cx),
+            ViewerKind::Pdf => pdf_viewer::render_pdf_viewer(
+                app,
+                &app.preview_find_input,
+                &app.pdf_password_input,
+                window,
+                cx,
+            ),
         }
     };
 
