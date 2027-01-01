@@ -135,9 +135,16 @@ impl VideoPlayerState {
             .is_some_and(|e| e.is_gpu_surface_ready())
     }
 
-    pub fn stop(&mut self) -> Option<Arc<gpui::RenderImage>> {
+    pub fn stop(&mut self) -> (Option<Arc<gpui::RenderImage>>, Option<MpvEngine>) {
         let evicted = self.engine.as_mut().and_then(|e| e.take_last_frame());
-        self.engine = None;
+        let retiring = self.engine.take().and_then(|e| {
+            if e.uses_gpu_subsurface() {
+                e.set_paused(true);
+                Some(e)
+            } else {
+                None
+            }
+        });
         self.last_snapshot_poll = None;
         self.gpu_surface_was_ready = false;
         self.aspect_ratio = AspectRatioPreset::Default;
@@ -145,7 +152,7 @@ impl VideoPlayerState {
         self.snapshot = MpvSnapshot::default();
         self.settings_menu = None;
         self.context_menu_pos = None;
-        evicted
+        (evicted, retiring)
     }
 
     /// Non-blocking frame + throttled metadata tick.

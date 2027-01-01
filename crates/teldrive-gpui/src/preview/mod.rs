@@ -271,11 +271,32 @@ impl TeldriveApp {
         cx.notify();
     }
 
+    fn retire_video(
+        evicted: Option<std::sync::Arc<gpui::RenderImage>>,
+        retiring: Option<mpv::MpvEngine>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(img) = evicted {
+            cx.drop_image(img, None);
+        }
+        if let Some(engine) = retiring {
+            let bg = cx.background_executor().clone();
+            cx.background_executor()
+                .spawn(async move {
+                    // Keep the paused Wayland subsurface alive for ~4 frames so GPUI
+                    // paints and commits the opaque app window before teardown,
+                    // preventing any desktop wallpaper flash on close.
+                    bg.timer(Duration::from_millis(65)).await;
+                    drop(engine);
+                })
+                .detach();
+        }
+    }
+
     pub fn close_preview(&mut self, cx: &mut Context<Self>) {
         if let Some(ref mut p) = self.preview {
-            if let Some(evicted) = p.video.stop() {
-                cx.drop_image(evicted, None);
-            }
+            let (evicted, retiring) = p.video.stop();
+            Self::retire_video(evicted, retiring, cx);
         }
         self.preview = None;
         cx.notify();
@@ -290,10 +311,11 @@ impl TeldriveApp {
         if next == p.current_index {
             return;
         }
-        if let Some(evicted) = p.video.stop() {
-            cx.drop_image(evicted, None);
+        let (evicted, retiring) = p.video.stop();
+        Self::retire_video(evicted, retiring, cx);
+        if let Some(ref mut p) = self.preview {
+            p.current_index = next;
         }
-        p.current_index = next;
         self.load_current_preview_item(cx);
         cx.notify();
     }
@@ -309,9 +331,8 @@ impl TeldriveApp {
         p.image = ImageViewerState::new();
         p.code = CodeViewerState::new();
         p.pdf = PdfViewerState::new();
-        if let Some(evicted) = p.video.stop() {
-            cx.drop_image(evicted, None);
-        }
+        let (evicted, retiring) = p.video.stop();
+        Self::retire_video(evicted, retiring, cx);
 
         let Some(item) = p.current_item().cloned() else {
             return;
