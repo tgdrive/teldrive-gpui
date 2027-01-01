@@ -345,7 +345,13 @@ impl TeldriveApp {
                     _ => None,
                 };
                 cx.spawn(async move |this, cx| {
-                    let res = api.fetch_file_bytes(item.id, max_bytes).await;
+                    let res = match gpui_tanstack::tokio_runtime()
+                        .spawn(async move { api.fetch_file_bytes(item.id, max_bytes).await })
+                        .await
+                    {
+                        Ok(r) => r.map_err(|e| e.to_string()),
+                        Err(err) => Err(format!("Task join error: {err}")),
+                    };
                     let _ = this.update(cx, |app, cx| {
                         let Some(ref mut p) = app.preview else {
                             return;
