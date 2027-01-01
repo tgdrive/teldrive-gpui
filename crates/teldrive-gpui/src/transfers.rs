@@ -13,7 +13,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use gpui::{div, prelude::*, px, AnyElement, Context, SharedString};
 use heroui_components::{
-    ActiveHeroTheme as _, Button, ButtonVariant, HeroSize, PopoverCard, Sizable as _,
+    ActiveHeroTheme as _, Button, ButtonVariant, Card, HeroSize, Sizable as _,
 };
 use teldrive_api::types::{
     FolderCreateRequest, FolderCreateRequestName, NameConflictPolicy, UploadCreateRequest,
@@ -714,7 +714,8 @@ pub fn render_transfer_shelf(
     if app.transfers.is_empty() {
         return None;
     }
-    let c = cx.hero_theme().colors;
+    let hero_theme = cx.hero_theme();
+    let c = hero_theme.colors;
     let entity = cx.entity();
     let active_count = app
         .transfers
@@ -728,7 +729,11 @@ pub fn render_transfer_shelf(
         format!("Transfers ({total_count} done)")
     };
 
-    let mut card = PopoverCard::new()
+    let mut card = Card::new()
+        .border_1()
+        .border_color(c.border)
+        .bg(c.overlay)
+        .shadow(hero_theme.shadows.overlay.clone())
         .w(px(340.0))
         .p(px(12.0))
         .gap(px(10.0))
@@ -916,6 +921,7 @@ pub fn render_transfer_shelf(
                 .absolute()
                 .right(px(20.0))
                 .bottom(px(20.0))
+                .occlude()
                 .child(card),
         )
         .with_priority(35)

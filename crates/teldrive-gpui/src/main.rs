@@ -21,7 +21,7 @@ use std::str::FromStr;
 
 use gpui::{
     App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable as _,
-    FontWeight, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, MouseButton,
+    FontWeight, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent,
     ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled,
     TaskExt as _, TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div,
     prelude::FluentBuilder as _, px, size,
@@ -29,7 +29,8 @@ use gpui::{
 use gpui_base::{Scrollbar, ScrollbarMode};
 use gpui_tanstack::{QueryClient, RouteTransition, Router};
 use heroui_components::{
-    ActiveHeroTheme as _, Avatar, Button, Checkbox, Disableable as _, HeroSize, Input, InputState, Kbd, Label, Modal,
+    ActiveHeroTheme as _, Avatar, Button, Checkbox, Disableable as _, Drawer, DrawerPlacement,
+    HeroSize, Input, InputState, Kbd, Label, Modal,
     Anchor, NumberField, Oklch, Popover, Select, Separator, Sizable as _, Switch, ThemeMode, ToastId,
     ToastOptions, ToastPosition, Toaster, ToasterState,
 };
@@ -50,7 +51,7 @@ use crate::router::{
     FilesSearch, SearchParams, SettingsTab, SharedBrowseParams, TaskSearch, TeldriveRoute,
 };
 
-actions!(teldrive, [FocusSearch, NavigateUp]);
+actions!(teldrive, [FocusSearch, NavigateUp, DismissOverlay]);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoginMethod {
@@ -618,23 +619,6 @@ impl TeldriveApp {
         if !start_demo && initial_route == TeldriveRoute::Login && app.api.has_session_cookies() {
             app.restore_persisted_session(cx);
         }
-        cx.observe_keystrokes(|this, event, window, cx| {
-            if event.keystroke.key == "escape"
-                && !event.keystroke.modifiers.control
-                && !event.keystroke.modifiers.alt
-                && !event.keystroke.modifiers.platform
-                && !event.keystroke.modifiers.shift
-            {
-                if this.preview.is_some()
-                    || this.active_modal.is_some()
-                    || gpui_base::GlobalState::is_in_deferred_context(cx)
-                {
-                    return;
-                }
-                this.dismiss_top_overlay(window, cx);
-            }
-        })
-        .detach();
         app
     }
 
@@ -2111,61 +2095,44 @@ impl Render for TeldriveApp {
         } else if self.mobile_sidebar_open {
             let entity = entity.clone();
             let close_entity = entity.clone();
-            let backdrop_color = c.backdrop;
             let muted_color = c.muted;
-            let drawer = gpui::deferred(
-                div()
-                    .id("mobile-sidebar-backdrop")
-                    .occlude()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .bg(backdrop_color)
-                    .flex()
-                    .flex_row()
-                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                        entity.update(cx, |this, cx| {
-                            this.mobile_sidebar_open = false;
-                            cx.notify();
-                        });
-                    })
-                    .child(
-                        div()
-                            .id("mobile-sidebar-panel")
-                            .relative()
-                            .h_full()
-                            .occlude()
-                            .shadow(hero_theme.shadows.overlay.clone())
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                cx.stop_propagation();
-                            })
-                            .child(sidebar)
-                            .child(
-                                div()
-                                    .id("mobile-sidebar-close")
-                                    .absolute()
-                                    .top(px(14.0))
-                                    .right(px(12.0))
-                                    .size(px(36.0))
-                                    .rounded(px(12.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .hover(move |s| s.bg(default_hover_bg))
-                                    .on_click(move |_, _, cx| {
-                                        close_entity.update(cx, |this, cx| {
-                                            this.mobile_sidebar_open = false;
-                                            cx.notify();
-                                        });
-                                    })
-                                    .child(icon_svg(icons::XMARK, 16.0, muted_color)),
-                            ),
-                    ),
-            )
-            .with_priority(40);
+            let drawer = Drawer::new("mobile-sidebar-drawer", "")
+                .placement(DrawerPlacement::Left)
+                .bare(true)
+                .w(sidebar_width)
+                .on_close(move |_, _, cx| {
+                    entity.update(cx, |this, cx| {
+                        this.mobile_sidebar_open = false;
+                        cx.notify();
+                    });
+                })
+                .child(
+                    div()
+                        .relative()
+                        .size_full()
+                        .child(sidebar)
+                        .child(
+                            div()
+                                .id("mobile-sidebar-close")
+                                .absolute()
+                                .top(px(14.0))
+                                .right(px(12.0))
+                                .size(px(36.0))
+                                .rounded(px(12.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(default_hover_bg))
+                                .on_click(move |_, _, cx| {
+                                    close_entity.update(cx, |this, cx| {
+                                        this.mobile_sidebar_open = false;
+                                        cx.notify();
+                                    });
+                                })
+                                .child(icon_svg(icons::XMARK, 16.0, muted_color)),
+                        ),
+                );
             (None, Some(drawer))
         } else {
             (None, None)
@@ -5407,6 +5374,11 @@ impl Render for TeldriveApp {
             .flex_row()
             .on_action(cx.listener(Self::on_focus_search))
             .on_action(cx.listener(Self::on_navigate_up))
+            .on_action(cx.listener(|this, _: &DismissOverlay, window, cx| {
+                if this.preview.is_none() && this.active_modal.is_none() {
+                    this.dismiss_top_overlay(window, cx);
+                }
+            }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if preview::handle_preview_key_down(this, event, window, cx) {
                     return;
@@ -5580,6 +5552,7 @@ fn main() {
             cx.bind_keys([
                 KeyBinding::new("ctrl-k", FocusSearch, None),
                 KeyBinding::new("alt-up", NavigateUp, None),
+                KeyBinding::new("escape", DismissOverlay, None),
             ]);
 
             let (win_w, win_h) = args
