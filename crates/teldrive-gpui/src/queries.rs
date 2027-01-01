@@ -7,24 +7,24 @@ use std::sync::Arc;
 
 use chrono::{Duration as ChronoDuration, NaiveDate, Utc};
 use gpui::{Context, Image, ImageFormat};
-use gpui_tanstack::{QueryClient, QueryError, QueryOptions, QuerySnapshot};
+use gpui_tanstack::{QueryClient, QueryError, QueryKey, QueryOptions, QuerySnapshot};
 use teldrive_api::{
     ApiError, TeldriveApi,
     types::{
         AdminUserSummary, ApiKeySummary, BookmarkFilesRequest, BotCreateRequest, BotSummary,
         ChannelCreateRequest, ChannelCreateRequestName, ChannelHealth, ChannelSummary,
-        FileAccessGrantSummary, FileBulkMoveRequest, FileBulkTrashRequest, FileCategory,
+        FileAccessGrantCreateRequest, FileAccessGrantSummary, FileBulkMoveRequest, FileBulkTrashRequest, FileCategory,
         FileCategoryStatistics, FileCopyRequest, FileEntry, FileKind, FileListScope, FileSort,
         FileStatus,
         FileUpdateRequest, FileUpdateRequestName, FolderCreateRequest, FolderCreateRequestName,
         Job, JobAttemptError, JobPage, JobPageMeta, JobQueue, JobQueueList, JobState,
         JobStatistics, ListApiKeysResponse, ListBotsResponse, ListChannelsResponse,
         ListFileSharesResponse, ListFilesPath, ListFilesResponse, ListFilesSearch,
-        ListSessionsResponse, MoveConflictPolicy, NameConflictPolicy, PeriodicJob, PeriodicJobList,
+        ListSessionsResponse, MoveConflictPolicy, NameConflictPolicy, PeriodicJob, PeriodicJobList, PublicShare,
         SessionSummary, ShareCreateRequest, ShareCreateRequestPassword, SharePermission, SortOrder,
         SharedWithMeEntry, StorageActivity, StorageChannelStatistic, StorageCleanupStatistics,
         StorageDashboard, StorageGrowthPoint, StorageSummary, UserAdminUpdateRequest, UserProfile,
-        UserRole,
+        UserRole, UserSearchResult,
     },
 };
 use uuid::Uuid;
@@ -296,6 +296,181 @@ pub fn ensure_files_with_previous(
         prev_key.as_ref(),
         std::time::Duration::from_secs(15),
     )
+}
+
+/// Append the next page of files using `next_cursor` and merge into the QueryClient cache.
+pub async fn fetch_files_page(
+    api: TeldriveApi,
+    search: FilesSearch,
+    cursor: String,
+) -> Result<ListFilesResponse, QueryError> {
+    let query_val = if search.query.trim().is_empty() {
+        None
+    } else {
+        ListFilesSearch::from_str(search.query.trim()).ok()
+    };
+    let is_drive_scope = search.recent || search.bookmarked || query_val.is_some();
+    let parent_id = if is_drive_scope { None } else { search.parent_id };
+    let path_val = if is_drive_scope || parent_id.is_some() || search.path == "/" {
+        None
+    } else {
+        ListFilesPath::from_str(&search.path).ok()
+    };
+    let scope = if is_drive_scope {
+        Some(FileListScope::Drive)
+    } else {
+        Some(FileListScope::Folder)
+    };
+    let bookmarked = if search.bookmarked { Some(true) } else { None };
+    let kind = if search.recent { Some(FileKind::File) } else { None };
+    let updated_after = if search.recent {
+        Some(Utc::now() - ChronoDuration::days(30))
+    } else {
+        None
+    };
+    let cursor_val = teldrive_api::types::Cursor::from_str(&cursor).ok();
+    api.call_with_refresh(|client| {
+        let parent_id = parent_id;
+        let path_val = path_val.clone();
+        let query_val = query_val.clone();
+        let updated_after = updated_after;
+        let cursor_val = cursor_val.clone();
+        let order = search.order;
+        let sort = search.sort;
+        async move {
+            client
+                .list_files(
+                    bookmarked,
+                    None,
+                    cursor_val.as_ref(),
+                    None,
+                    kind,
+                    NonZeroU32::new(100),
+                    Some(order),
+                    parent_id.as_ref(),
+                    path_val.as_ref(),
+                    scope,
+                    query_val.as_ref(),
+                    None,
+                    Some(sort),
+                    Some(FileStatus::Active),
+                    updated_after.as_ref(),
+                    None,
+                )
+                .await
+        }
+    })
+    .await
+    .map_err(api_err)
+}
+
+/// Append the next page of trashed files using `next_cursor`.
+pub async fn fetch_trash_page(
+    api: TeldriveApi,
+    cursor: String,
+) -> Result<ListFilesResponse, QueryError> {
+    let cursor_val = teldrive_api::types::Cursor::from_str(&cursor).ok();
+    api.call_with_refresh(|client| {
+        let cursor_val = cursor_val.clone();
+        async move {
+            client
+                .list_files(
+                    None,
+                    None,
+                    cursor_val.as_ref(),
+                    None,
+                    None,
+                    NonZeroU32::new(100),
+                    Some(SortOrder::Desc),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(FileSort::UpdatedAt),
+                    Some(FileStatus::Trashed),
+                    None,
+                    None,
+                )
+                .await
+        }
+    })
+    .await
+    .map_err(api_err)
+}
+
+/// Append the next page of search results using `next_cursor`.
+pub async fn fetch_search_page(
+    api: TeldriveApi,
+    params: SearchParams,
+    cursor: String,
+) -> Result<ListFilesResponse, QueryError> {
+    let q = params.query.trim();
+    let search_val = if q.is_empty() {
+        None
+    } else {
+        ListFilesSearch::from_str(q).ok()
+    };
+    let categories = params.category.map(|c| vec![c]);
+    let cursor_val = teldrive_api::types::Cursor::from_str(&cursor).ok();
+    api.call_with_refresh(|client| {
+        let categories = categories.clone();
+        let search_val = search_val.clone();
+        let cursor_val = cursor_val.clone();
+        let encrypted = params.encrypted;
+        let kind = params.kind;
+        let order = params.order;
+        let sort = params.sort;
+        async move {
+            client
+                .list_files(
+                    None,
+                    categories.as_ref(),
+                    cursor_val.as_ref(),
+                    encrypted,
+                    kind,
+                    NonZeroU32::new(100),
+                    Some(order),
+                    None,
+                    None,
+                    Some(FileListScope::Drive),
+                    search_val.as_ref(),
+                    None,
+                    Some(sort),
+                    Some(FileStatus::Active),
+                    None,
+                    None,
+                )
+                .await
+        }
+    })
+    .await
+    .map_err(api_err)
+}
+
+/// Merge a newly fetched `ListFilesResponse` page into an existing cached `QueryClient` entry.
+pub fn merge_files_page(
+    qc: &mut QueryClient,
+    key: QueryKey,
+    next_page: ListFilesResponse,
+    cx: &mut Context<QueryClient>,
+) {
+    let snap = qc.get_snapshot::<ListFilesResponse>(&key, std::time::Duration::from_secs(3600));
+    let mut merged = snap
+        .data
+        .map(|a| (*a).clone())
+        .unwrap_or(ListFilesResponse {
+            items: Vec::new(),
+            next_cursor: None,
+        });
+    let mut seen: std::collections::HashSet<Uuid> = merged.items.iter().map(|f| f.id).collect();
+    for item in next_page.items {
+        if seen.insert(item.id) {
+            merged.items.push(item);
+        }
+    }
+    merged.next_cursor = next_page.next_cursor;
+    qc.set_query_data(key, merged, cx);
 }
 
 pub fn ensure_trash(
@@ -1356,6 +1531,151 @@ pub fn mutate_revoke_share(
         },
         cx,
     );
+}
+
+/// Query: folders inside a given parent for the Move/Copy Folder Picker modal.
+pub fn ensure_folder_picker_children(
+    qc: &mut QueryClient,
+    api: TeldriveApi,
+    parent_id: Option<Uuid>,
+    cx: &mut Context<QueryClient>,
+) -> QuerySnapshot<ListFilesResponse> {
+    let scope = parent_id
+        .map(|u| u.to_string())
+        .unwrap_or_else(|| "root".to_string());
+    qc.ensure_query(
+        QueryKey::new(["folder-picker", scope.as_str()]),
+        QueryOptions::default().stale_secs(15),
+        move || {
+            let api = api.clone();
+            async move {
+                api.call_with_refresh(|client| async move {
+                    let limit = NonZeroU32::new(200);
+                    let path_param = if parent_id.is_none() {
+                        ListFilesPath::from_str("/").ok()
+                    } else {
+                        None
+                    };
+                    client
+                        .list_files(
+                            None,
+                            None,
+                            None,
+                            None,
+                            Some(FileKind::Folder),
+                            limit,
+                            Some(SortOrder::Asc),
+                            parent_id.as_ref(),
+                            path_param.as_ref(),
+                            None,
+                            None,
+                            None,
+                            Some(FileSort::Name),
+                            Some(FileStatus::Active),
+                            None,
+                            None,
+                        )
+                        .await
+                })
+                .await
+                .map_err(api_err)
+            }
+        },
+        cx,
+    )
+}
+
+/// Mutation: grant a Telegram user access to a file or folder.
+pub fn mutate_create_file_grant(
+    qc: &mut QueryClient,
+    api: TeldriveApi,
+    file_id: Uuid,
+    grantee_user_id: i64,
+    permission: SharePermission,
+    cx: &mut Context<QueryClient>,
+) {
+    qc.run_mutation(
+        "create_file_grant",
+        async move {
+            let body = FileAccessGrantCreateRequest {
+                expires_at: None,
+                grantee_user_id,
+                permission,
+            };
+            api.call_with_refresh(|client| {
+                let body = body.clone();
+                async move { client.create_file_access_grant(&file_id, &body).await }
+            })
+            .await
+            .map_err(api_err)
+        },
+        |res, qc, cx| {
+            if res.is_ok() {
+                qc.invalidate_prefix(&["file-grants"], cx);
+                qc.invalidate_prefix(&["shared"], cx);
+            }
+        },
+        cx,
+    );
+}
+
+/// Mutation: revoke a user access grant.
+pub fn mutate_revoke_file_grant(
+    qc: &mut QueryClient,
+    api: TeldriveApi,
+    grant_id: Uuid,
+    cx: &mut Context<QueryClient>,
+) {
+    qc.run_mutation(
+        "revoke_file_grant",
+        async move {
+            api.call_with_refresh(|client| async move {
+                client.revoke_file_access_grant(&grant_id).await
+            })
+            .await
+            .map(|_| ())
+            .map_err(api_err)
+        },
+        |res, qc, cx| {
+            if res.is_ok() {
+                qc.invalidate_prefix(&["file-grants"], cx);
+                qc.invalidate_prefix(&["shared"], cx);
+            }
+        },
+        cx,
+    );
+}
+
+/// Direct async lookup for a public share link token (with optional password header).
+pub async fn fetch_public_share(
+    api: TeldriveApi,
+    token: String,
+    password: Option<String>,
+) -> Result<PublicShare, ApiError> {
+    api.client()
+        .get_public_share(&token, password.as_deref())
+        .await
+        .map(|r| r.into_inner())
+        .map_err(ApiError::from_progenitor)
+}
+
+/// Direct async user search for resolving `@username` to Telegram `user_id` when granting access.
+pub async fn search_users_direct(
+    api: TeldriveApi,
+    query: String,
+) -> Result<Vec<UserSearchResult>, ApiError> {
+    let q = teldrive_api::types::SearchUsersSearch::from_str(&query)
+        .map_err(|_| ApiError {
+            status: Some(422),
+            message: "Search query must be 1–128 characters".to_string(),
+            retry_after_seconds: None,
+            retryable: false,
+        })?;
+    api.call_with_refresh(|client| {
+        let q = q.clone();
+        async move { client.search_users(&q).await }
+    })
+    .await
 }
 
 /// Mutation: update admin user role or disabled state.

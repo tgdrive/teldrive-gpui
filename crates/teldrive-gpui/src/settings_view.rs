@@ -1855,6 +1855,7 @@ fn render_uploads(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> AnyEl
                     move |_, _, cx| {
                         entity.update(cx, |this, cx| {
                             this.pref_upload_conflict = val;
+                            this.save_prefs();
                             this.set_toast(format!("Conflict policy set to {lbl}"), cx);
                         });
                     }
@@ -1875,6 +1876,7 @@ fn render_uploads(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> AnyEl
                         let checked = *checked;
                         entity.update(cx, |this, cx| {
                             this.pref_upload_encrypt = checked;
+                            this.save_prefs();
                             cx.notify();
                         });
                     }
@@ -1903,6 +1905,7 @@ fn render_uploads(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> AnyEl
                         let val = *val;
                         entity.update(cx, |this, cx| {
                             this.pref_upload_concurrency = val.clamp(1.0, 12.0);
+                            this.save_prefs();
                             cx.notify();
                         });
                     }
@@ -1925,6 +1928,7 @@ fn render_uploads(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> AnyEl
                         let val = *val;
                         entity.update(cx, |this, cx| {
                             this.pref_upload_part_size_mib = val.clamp(64.0, 2048.0);
+                            this.save_prefs();
                             cx.notify();
                         });
                     }
@@ -2062,6 +2066,7 @@ fn render_appearance(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> An
                         move |_, _, cx| {
                             entity.update(cx, |this, cx| {
                                 this.pref_locale = code;
+                                this.save_prefs();
                                 this.set_toast(format!("Language set to {native}"), cx);
                             });
                         }
@@ -2123,6 +2128,7 @@ fn render_appearance(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> An
                                 let checked = *checked;
                                 entity.update(cx, |this, cx| {
                                     this.pref_thumbnails = checked;
+                                    this.save_prefs();
                                     cx.notify();
                                 });
                             }
@@ -2146,6 +2152,7 @@ fn render_appearance(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> An
                                 let val = *val;
                                 entity.update(cx, |this, cx| {
                                     this.pref_thumbnail_width = val.clamp(64.0, 1024.0);
+                                    this.save_prefs();
                                     cx.notify();
                                 });
                             }
@@ -2173,6 +2180,7 @@ fn render_appearance(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> An
                             let checked = *checked;
                             entity.update(cx, |this, cx| {
                                 this.pref_show_encryption = checked;
+                                this.save_prefs();
                                 cx.notify();
                             });
                         }
@@ -2219,6 +2227,11 @@ fn render_reader(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> AnyEle
                     move |_, _, cx| {
                         entity.update(cx, |this, cx| {
                             this.pref_reader_cache_limit_mib = mib;
+                            crate::prefs::trim_reader_cache(mib);
+                            let (files, bytes) = crate::prefs::reader_cache_usage();
+                            this.pref_reader_cache_files = files;
+                            this.pref_reader_cache_bytes = bytes;
+                            this.save_prefs();
                             cx.notify();
                         });
                     }
@@ -2239,6 +2252,7 @@ fn render_reader(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> AnyEle
                         let checked = *checked;
                         entity.update(cx, |this, cx| {
                             this.pref_reader_cache_enabled = checked;
+                            this.save_prefs();
                             cx.notify();
                         });
                     }
@@ -2279,8 +2293,10 @@ fn render_reader(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> AnyEle
                             let entity = entity.clone();
                             move |_, _, cx| {
                                 entity.update(cx, |this, cx| {
-                                    this.pref_reader_cache_files = 0;
-                                    this.pref_reader_cache_bytes = 0;
+                                    crate::prefs::clear_reader_cache();
+                                    let (files, bytes) = crate::prefs::reader_cache_usage();
+                                    this.pref_reader_cache_files = files;
+                                    this.pref_reader_cache_bytes = bytes;
                                     this.set_toast("Cleared local document cache", cx);
                                 });
                             }
@@ -2373,6 +2389,7 @@ fn render_player(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> AnyEle
                         let checked = *checked;
                         entity.update(cx, |this, cx| {
                             this.pref_player_embedded_tracks = checked;
+                            this.save_prefs();
                             cx.notify();
                         });
                     }
@@ -2394,6 +2411,7 @@ fn render_player(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> AnyEle
                         let checked = *checked;
                         entity.update(cx, |this, cx| {
                             this.pref_player_embedded_shares = checked;
+                            this.save_prefs();
                             cx.notify();
                         });
                     }
@@ -2498,6 +2516,7 @@ fn render_player(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> AnyEle
                         let val = *val;
                         entity.update(cx, |this, cx| {
                             this.pref_caption_font_scale = val.clamp(50.0, 200.0);
+                            this.save_prefs();
                             cx.notify();
                         });
                     }
@@ -2520,6 +2539,7 @@ fn render_player(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> AnyEle
                         let val = *val;
                         entity.update(cx, |this, cx| {
                             this.pref_caption_text_opacity = val.clamp(0.0, 100.0);
+                            this.save_prefs();
                             cx.notify();
                         });
                     }
@@ -2542,6 +2562,7 @@ fn render_player(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> AnyEle
                         let val = *val;
                         entity.update(cx, |this, cx| {
                             this.pref_caption_bg_opacity = val.clamp(0.0, 100.0);
+                            this.save_prefs();
                             cx.notify();
                         });
                     }
@@ -2564,6 +2585,7 @@ fn render_player(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> AnyEle
                         let val = *val;
                         entity.update(cx, |this, cx| {
                             this.pref_caption_line_height = val.clamp(1.0, 2.0);
+                            this.save_prefs();
                             cx.notify();
                         });
                     }
@@ -2608,8 +2630,9 @@ fn render_player(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> AnyEle
                                 this.pref_caption_edge_style = "shadow";
                                 this.pref_caption_font_scale = 100.0;
                                 this.pref_caption_text_opacity = 100.0;
-                                this.pref_caption_bg_opacity = 75.0;
+                                this.pref_caption_bg_opacity = 0.0;
                                 this.pref_caption_line_height = 1.35;
+                                this.save_prefs();
                                 this.set_toast("Reset caption preferences to defaults", cx);
                             });
                         }
@@ -2623,6 +2646,7 @@ fn render_player(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> AnyEle
                         let entity = entity.clone();
                         move |_, _, cx| {
                             entity.update(cx, |this, cx| {
+                                this.save_prefs();
                                 this.set_toast("Saved caption preferences", cx);
                             });
                         }

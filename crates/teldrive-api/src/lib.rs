@@ -479,6 +479,7 @@ pub struct TeldriveApi {
     cookies: Arc<PersistentCookieJar>,
     refresh_lock: Arc<tokio::sync::Mutex<()>>,
     http: reqwest::Client,
+    streaming_http: reqwest::Client,
     client: Client,
 }
 
@@ -500,12 +501,13 @@ impl TeldriveApi {
     pub fn new(base_url: impl Into<String>) -> Self {
         let base_url = Self::normalize_base_url(&base_url.into());
         let cookies = Arc::new(PersistentCookieJar::new(base_url.clone(), None));
-        let (client, http) = Self::build_client(&base_url, cookies.clone());
+        let (client, http, streaming_http) = Self::build_client(&base_url, cookies.clone());
         Self {
             base_url,
             cookies,
             refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
             http,
+            streaming_http,
             client,
         }
     }
@@ -525,12 +527,13 @@ impl TeldriveApi {
         let base_url = Self::normalize_base_url(&chosen);
         jar.set_server_url(&base_url);
         let cookies = Arc::new(jar);
-        let (client, http) = Self::build_client(&base_url, cookies.clone());
+        let (client, http, streaming_http) = Self::build_client(&base_url, cookies.clone());
         Self {
             base_url,
             cookies,
             refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
             http,
+            streaming_http,
             client,
         }
     }
@@ -547,12 +550,13 @@ impl TeldriveApi {
     pub fn with_server_url(&self, server_url: impl Into<String>) -> Self {
         let base_url = Self::normalize_base_url(&server_url.into());
         self.cookies.set_server_url(&base_url);
-        let (client, http) = Self::build_client(&base_url, self.cookies.clone());
+        let (client, http, streaming_http) = Self::build_client(&base_url, self.cookies.clone());
         Self {
             base_url,
             cookies: self.cookies.clone(),
             refresh_lock: self.refresh_lock.clone(),
             http,
+            streaming_http,
             client,
         }
     }
@@ -774,14 +778,221 @@ impl TeldriveApi {
         Ok((out, content_type))
     }
 
-    fn build_client(base_url: &str, cookies: Arc<PersistentCookieJar>) -> (Client, reqwest::Client) {
+    /// Fetch a resized thumbnail from `GET /v1/files/{id}/content/{name}?w={width}&q=80&v={gen}`.
+    pub async fn fetch_thumbnail_bytes(
+        &self,
+        file_id: uuid::Uuid,
+        file_name: &str,
+        width: u32,
+        generation: i64,
+    ) -> Result<Option<Vec<u8>>, ApiError> {
+        let base = self.file_content_url(file_id, file_name);
+        let url = format!("{base}?w={width}&q=80&v={generation}");
+        let resp = self
+            .http
+            .get(&url)
+            .send()
+            .await
+            .map_err(|e| ApiError::network(format!("Thumbnail error: {e}")))?;
+        let resp = if resp.status() == reqwest::StatusCode::UNAUTHORIZED
+            && self.has_refresh_cookie()
+        {
+            self.refresh_cookie_session().await?;
+            self.http
+                .get(&url)
+                .send()
+                .await
+                .map_err(|e| ApiError::network(format!("Thumbnail error: {e}")))?
+        } else {
+            resp
+        };
+        let status = resp.status();
+        if status == reqwest::StatusCode::NOT_FOUND
+            || status == reqwest::StatusCode::NO_CONTENT
+            || status == reqwest::StatusCode::UNSUPPORTED_MEDIA_TYPE
+        {
+            return Ok(None);
+        }
+        if !status.is_success() {
+            return Err(ApiError {
+                status: Some(status.as_u16()),
+                message: format!("HTTP {}", status.as_u16()),
+                retryable: status.as_u16() == 429 || status.as_u16() >= 500,
+                retry_after_seconds: None,
+            });
+        }
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| ApiError::network(format!("Thumbnail read error: {e}")))?;
+        if bytes.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(bytes.to_vec()))
+    }
+
+    /// Stream-download a file to `dest` (via a `.part` temp file + atomic rename) with live
+    /// progress reporting and cancellation support.
+    pub async fn download_file_to_path<F>(
+        &self,
+        file_id: uuid::Uuid,
+        file_name: &str,
+        dest: &Path,
+        cancel: Arc<std::sync::atomic::AtomicBool>,
+        mut on_progress: F,
+    ) -> Result<u64, ApiError>
+    where
+        F: FnMut(u64, Option<u64>),
+    {
+        use std::io::Write;
+        use std::sync::atomic::Ordering;
+
+        let url = self.file_content_url(file_id, file_name);
+        let resp = self
+            .streaming_http
+            .get(&url)
+            .send()
+            .await
+            .map_err(|e| ApiError::network(format!("Download error: {e}")))?;
+        let mut resp = if resp.status() == reqwest::StatusCode::UNAUTHORIZED
+            && self.has_refresh_cookie()
+        {
+            self.refresh_cookie_session().await?;
+            self.streaming_http
+                .get(&url)
+                .send()
+                .await
+                .map_err(|e| ApiError::network(format!("Download error: {e}")))?
+        } else {
+            resp
+        };
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(ApiError {
+                status: Some(status.as_u16()),
+                message: format!("HTTP {}", status.as_u16()),
+                retryable: status.as_u16() == 429 || status.as_u16() >= 500,
+                retry_after_seconds: None,
+            });
+        }
+        let total = resp.content_length();
+        if let Some(parent) = dest.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let tmp_path = dest.with_extension(format!(
+            "{}.part",
+            dest.extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("teldrive")
+        ));
+        let file = std::fs::File::create(&tmp_path)
+            .map_err(|e| ApiError::network(format!("Cannot create file: {e}")))?;
+        let mut writer = std::io::BufWriter::with_capacity(256 * 1024, file);
+        let mut written: u64 = 0;
+        on_progress(0, total);
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| ApiError::network(format!("Stream error: {e}")))?
+        {
+            if cancel.load(Ordering::Relaxed) {
+                drop(writer);
+                let _ = std::fs::remove_file(&tmp_path);
+                return Err(ApiError {
+                    status: None,
+                    message: "Cancelled".to_string(),
+                    retryable: false,
+                    retry_after_seconds: None,
+                });
+            }
+            writer
+                .write_all(&chunk)
+                .map_err(|e| ApiError::network(format!("Write error: {e}")))?;
+            written = written.saturating_add(chunk.len() as u64);
+            on_progress(written, total);
+        }
+        writer
+            .flush()
+            .map_err(|e| ApiError::network(format!("Flush error: {e}")))?;
+        drop(writer);
+        if std::fs::rename(&tmp_path, dest).is_err() {
+            std::fs::copy(&tmp_path, dest)
+                .map_err(|e| ApiError::network(format!("Finalize error: {e}")))?;
+            let _ = std::fs::remove_file(&tmp_path);
+        }
+        Ok(written)
+    }
+
+    /// Upload a single multipart chunk via `PUT /v1/uploads/{uploadId}/parts/{partNo}` with
+    /// transparent `401 Unauthorized` refresh.
+    pub async fn upload_part_bytes(
+        &self,
+        upload_id: uuid::Uuid,
+        part_no: i32,
+        bytes: Vec<u8>,
+    ) -> Result<(), ApiError> {
+        let url = format!(
+            "{}/v1/uploads/{upload_id}/parts/{part_no}",
+            self.base_url.trim_end_matches('/')
+        );
+        let len = bytes.len();
+        let resp = self
+            .streaming_http
+            .put(&url)
+            .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+            .header(reqwest::header::CONTENT_LENGTH, len)
+            .body(bytes.clone())
+            .send()
+            .await
+            .map_err(|e| ApiError::network(format!("Upload part error: {e}")))?;
+        let resp = if resp.status() == reqwest::StatusCode::UNAUTHORIZED
+            && self.has_refresh_cookie()
+        {
+            self.refresh_cookie_session().await?;
+            self.streaming_http
+                .put(&url)
+                .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+                .header(reqwest::header::CONTENT_LENGTH, len)
+                .body(bytes)
+                .send()
+                .await
+                .map_err(|e| ApiError::network(format!("Upload part error: {e}")))?
+        } else {
+            resp
+        };
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(ApiError {
+                status: Some(status.as_u16()),
+                message: if body.is_empty() {
+                    format!("HTTP {}", status.as_u16())
+                } else {
+                    format!("HTTP {}: {}", status.as_u16(), body)
+                },
+                retryable: status.as_u16() == 429 || status.as_u16() >= 500,
+                retry_after_seconds: None,
+            });
+        }
+        Ok(())
+    }
+
+    fn build_client(
+        base_url: &str,
+        cookies: Arc<PersistentCookieJar>,
+    ) -> (Client, reqwest::Client, reqwest::Client) {
         let http = reqwest::Client::builder()
-            .cookie_provider(cookies)
+            .cookie_provider(cookies.clone())
             .timeout(std::time::Duration::from_secs(20))
             .build()
             .expect("failed to build reqwest client");
+        let streaming_http = reqwest::Client::builder()
+            .cookie_provider(cookies)
+            .connect_timeout(std::time::Duration::from_secs(30))
+            .build()
+            .expect("failed to build streaming reqwest client");
         let client = Client::new_with_client(base_url, http.clone());
-        (client, http)
+        (client, http, streaming_http)
     }
 }
 

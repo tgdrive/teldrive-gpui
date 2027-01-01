@@ -383,15 +383,44 @@ impl TeldriveApp {
                     ViewerKind::Pdf => Some(128 * 1024 * 1024),
                     _ => None,
                 };
+                let use_reader_cache =
+                    item.kind == ViewerKind::Pdf && self.pref_reader_cache_enabled;
+                let reader_limit_mib = self.pref_reader_cache_limit_mib;
+                let cache_path = crate::prefs::reader_cache_dir()
+                    .join(format!("{}.pdf", item.id));
                 cx.spawn(async move |this, cx| {
-                    let res = match gpui_tanstack::tokio_runtime()
-                        .spawn(async move { api.fetch_file_bytes(item.id, max_bytes).await })
-                        .await
-                    {
-                        Ok(r) => r.map_err(|e| e.to_string()),
-                        Err(err) => Err(format!("Task join error: {err}")),
+                    let cached_bytes = if use_reader_cache {
+                        std::fs::read(&cache_path).ok().filter(|b| !b.is_empty())
+                    } else {
+                        None
+                    };
+                    let res = if let Some(bytes) = cached_bytes {
+                        Ok((bytes, Some("application/pdf".to_string())))
+                    } else {
+                        match gpui_tanstack::tokio_runtime()
+                            .spawn(async move { api.fetch_file_bytes(item.id, max_bytes).await })
+                            .await
+                        {
+                            Ok(Ok((bytes, ct))) => {
+                                if use_reader_cache {
+                                    if let Some(parent) = cache_path.parent() {
+                                        let _ = std::fs::create_dir_all(parent);
+                                    }
+                                    let _ = std::fs::write(&cache_path, &bytes);
+                                    crate::prefs::trim_reader_cache(reader_limit_mib);
+                                }
+                                Ok((bytes, ct))
+                            }
+                            Ok(Err(e)) => Err(e.to_string()),
+                            Err(err) => Err(format!("Task join error: {err}")),
+                        }
                     };
                     let _ = this.update(cx, |app, cx| {
+                        if use_reader_cache {
+                            let (files, bytes) = crate::prefs::reader_cache_usage();
+                            app.pref_reader_cache_files = files;
+                            app.pref_reader_cache_bytes = bytes;
+                        }
                         let Some(ref mut p) = app.preview else {
                             return;
                         };
@@ -884,7 +913,6 @@ pub fn render_preview_overlay(
     let can_prev = preview.has_prev();
     let can_next = preview.has_next();
     let is_fullscreen = preview.fullscreen;
-    let download_url = app.api.file_content_url(item.id, &item.name);
 
     let header = div()
         .h(px(54.0))
@@ -985,10 +1013,15 @@ pub fn render_preview_overlay(
                     header_hover,
                     {
                         let entity = entity.clone();
+                        let dl_id = item.id;
+                        let dl_name = item.name.clone();
+                        let dl_size = item.size;
                         move |_, _, cx| {
-                            cx.open_url(&download_url);
+                            let dl_name = dl_name.clone();
                             entity.update(cx, |this, cx| {
-                                this.set_toast("Opening download in browser…", cx);
+                                crate::transfers::start_download(
+                                    this, dl_id, dl_name, dl_size, cx,
+                                );
                             });
                         }
                     },

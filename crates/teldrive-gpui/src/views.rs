@@ -2,7 +2,7 @@
 
 use gpui::{
     AnyElement, Bounds, Context, InteractiveElement as _, IntoElement, ParentElement, PathBuilder,
-    Pixels, SharedString, StatefulInteractiveElement as _, Styled, Window, canvas, div, point,
+    Pixels, SharedString, StatefulInteractiveElement as _, Styled, StyledImage as _, Window, canvas, div, point,
     prelude::FluentBuilder as _, px,
 };
 use gpui_base::{Scrollbar, ScrollbarMode};
@@ -665,9 +665,22 @@ fn render_files(
         .map(|d| d.items.clone())
         .unwrap_or_default();
 
+    let next_cursor: Option<String> = snap
+        .data
+        .as_ref()
+        .and_then(|d| d.next_cursor.as_ref())
+        .map(|c| c.to_string());
     let pane_vw = if search.split { vw * 0.5 } else { vw };
-    let primary_pane =
-        render_file_browser_card(app, &items, &search, "primary", is_loading, pane_vw, cx);
+    let primary_pane = render_file_browser_card(
+        app,
+        &items,
+        next_cursor,
+        &search,
+        "primary",
+        is_loading,
+        pane_vw,
+        cx,
+    );
 
     if search.split {
         let mut secondary_search = search.clone();
@@ -683,9 +696,15 @@ fn render_files(
             .as_ref()
             .map(|d| d.items.clone())
             .unwrap_or_default();
+        let sec_next_cursor: Option<String> = sec_snap
+            .data
+            .as_ref()
+            .and_then(|d| d.next_cursor.as_ref())
+            .map(|c| c.to_string());
         let secondary_pane = render_file_browser_card(
             app,
             &sec_items,
+            sec_next_cursor,
             &secondary_search,
             "secondary",
             sec_loading,
@@ -776,6 +795,7 @@ fn render_file_browser_empty_state(
 fn render_file_browser_card(
     app: &TeldriveApp,
     items: &[FileEntry],
+    next_cursor: Option<String>,
     search: &FilesSearch,
     pane_id: &str,
     is_loading: bool,
@@ -972,10 +992,28 @@ fn render_file_browser_card(
                     .hover(move |s| s.bg(hover_bg))
                     .on_click({
                         let entity = entity.clone();
+                        let parent_id = search.parent_id;
                         move |_, _, cx| {
+                            let is_folder = id == "upload-folder";
+                            let prompt = cx.prompt_for_paths(gpui::PathPromptOptions {
+                                files: !is_folder,
+                                directories: is_folder,
+                                multiple: true,
+                                prompt: Some(label.into()),
+                            });
                             entity.update(cx, |this, cx| {
                                 this.upload_menu_open = false;
-                                this.set_toast(format!("{label} ready"), cx);
+                                cx.notify();
+                                cx.spawn(async move |this, cx| {
+                                    if let Ok(Ok(Some(paths))) = prompt.await {
+                                        let _ = this.update(cx, |app, cx| {
+                                            crate::transfers::start_upload_paths(
+                                                app, paths, parent_id, cx,
+                                            );
+                                        });
+                                    }
+                                })
+                                .detach();
                             });
                         }
                     })
@@ -1332,6 +1370,12 @@ fn render_file_browser_card(
             let file_kind = file.kind;
             let file_id = file.id;
             let icon_path = file_type_icon(&file.name, file.mime_type.as_deref(), is_folder);
+            let thumb_img = crate::thumbs::request_thumbnail(
+                app,
+                file,
+                app.pref_thumbnail_width as u32,
+                cx,
+            );
             let size_text = file
                 .size
                 .map(format_bytes)
@@ -1446,11 +1490,22 @@ fn render_file_browser_card(
                             .w_full()
                             .h(px(118.0))
                             .rounded(px(8.0))
+                            .overflow_hidden()
                             .bg(accent_soft_bg)
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(icon_svg(icon_path, 34.0, c.accent))
+                            .map(|d| {
+                                if let Some(img) = thumb_img.clone() {
+                                    d.child(
+                                        gpui::img(img)
+                                            .size_full()
+                                            .object_fit(gpui::ObjectFit::Cover),
+                                    )
+                                } else {
+                                    d.child(icon_svg(icon_path, 34.0, c.accent))
+                                }
+                            })
                             .child(
                                 div()
                                     .absolute()
@@ -1513,7 +1568,78 @@ fn render_file_browser_card(
                             .size_full()
                             .overflow_y_scroll()
                             .track_scroll(&app.files_scroll)
-                            .child(grid),
+                            .child(grid)
+                            .when_some(next_cursor.clone(), |d, cursor| {
+                                let scope_key = format!("files:{}", search.scope_key());
+                                let is_loading_more = app.loading_more_keys.contains(&scope_key);
+                                let entity = entity.clone();
+                                let search_next = search.clone();
+                                d.child(
+                                    div()
+                                        .w_full()
+                                        .py(px(14.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            Button::new(SharedString::from(format!(
+                                                "load-more-grid-{pane_id}"
+                                            )))
+                                            .label(if is_loading_more {
+                                                "Loading…"
+                                            } else {
+                                                "Load more"
+                                            })
+                                            .secondary()
+                                            .with_size(HeroSize::Sm)
+                                            .disabled(is_loading_more)
+                                            .on_click(move |_, _, cx| {
+                                                let cursor = cursor.clone();
+                                                let scope_key = scope_key.clone();
+                                                let search_next = search_next.clone();
+                                                entity.update(cx, |this, cx| {
+                                                    if !this.loading_more_keys.insert(scope_key.clone()) {
+                                                        return;
+                                                    }
+                                                    let api = this.api.clone();
+                                                    let qkey = queries::keys::files(&search_next.scope_key());
+                                                    cx.notify();
+                                                    cx.spawn(async move |this, cx| {
+                                                        let res = gpui_tanstack::tokio_runtime()
+                                                            .spawn(queries::fetch_files_page(
+                                                                api,
+                                                                search_next,
+                                                                cursor,
+                                                            ))
+                                                            .await;
+                                                        let _ = this.update(cx, |app, cx| {
+                                                            app.loading_more_keys.remove(&scope_key);
+                                                            match res {
+                                                                Ok(Ok(page)) => {
+                                                                    app.query_client.update(cx, |qc, cx| {
+                                                                        queries::merge_files_page(
+                                                                            qc, qkey, page, cx,
+                                                                        );
+                                                                    });
+                                                                }
+                                                                Ok(Err(e)) => app.set_toast(
+                                                                    format!("Load more failed: {}", e.message),
+                                                                    cx,
+                                                                ),
+                                                                Err(e) => app.set_toast(
+                                                                    format!("Load more failed: {e}"),
+                                                                    cx,
+                                                                ),
+                                                            }
+                                                            cx.notify();
+                                                        });
+                                                    })
+                                                    .detach();
+                                                });
+                                            }),
+                                        ),
+                                )
+                            }),
                     )
                     .child(Scrollbar::vertical(&app.files_scroll).mode(ScrollbarMode::Always)),
             )
@@ -1532,6 +1658,12 @@ fn render_file_browser_card(
         let is_folder = file.kind == FileKind::Folder;
         let file_kind = file.kind;
         let icon_path = file_type_icon(&file.name, file.mime_type.as_deref(), is_folder);
+        let thumb_img = crate::thumbs::request_thumbnail(
+            app,
+            file,
+            (app.pref_thumbnail_width as u32).min(160),
+            cx,
+        );
         let size_text = file
             .size
             .map(format_bytes)
@@ -1675,11 +1807,22 @@ fn render_file_browser_card(
                                 .size(px(36.0))
                                 .flex_shrink_0()
                                 .rounded(px(8.0))
+                                .overflow_hidden()
                                 .bg(accent_soft_bg)
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .child(icon_svg(icon_path, 18.0, c.accent)),
+                                .map(|d| {
+                                    if let Some(img) = thumb_img.clone() {
+                                        d.child(
+                                            gpui::img(img)
+                                                .size_full()
+                                                .object_fit(gpui::ObjectFit::Cover),
+                                        )
+                                    } else {
+                                        d.child(icon_svg(icon_path, 18.0, c.accent))
+                                    }
+                                }),
                         )
                         .child(
                             div()
@@ -1719,6 +1862,70 @@ fn render_file_browser_card(
                             .child(format_date(&file.mod_time)),
                     )
                 }),
+        );
+    }
+
+    if let Some(cursor) = next_cursor {
+        let scope_key = format!("files:{}", search.scope_key());
+        let is_loading_more = app.loading_more_keys.contains(&scope_key);
+        let entity = entity.clone();
+        let search_next = search.clone();
+        list_body = list_body.child(
+            div()
+                .w_full()
+                .py(px(14.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    Button::new(SharedString::from(format!("load-more-list-{pane_id}")))
+                        .label(if is_loading_more {
+                            "Loading…"
+                        } else {
+                            "Load more"
+                        })
+                        .secondary()
+                        .with_size(HeroSize::Sm)
+                        .disabled(is_loading_more)
+                        .on_click(move |_, _, cx| {
+                            let cursor = cursor.clone();
+                            let scope_key = scope_key.clone();
+                            let search_next = search_next.clone();
+                            entity.update(cx, |this, cx| {
+                                if !this.loading_more_keys.insert(scope_key.clone()) {
+                                    return;
+                                }
+                                let api = this.api.clone();
+                                let qkey = queries::keys::files(&search_next.scope_key());
+                                cx.notify();
+                                cx.spawn(async move |this, cx| {
+                                    let res = gpui_tanstack::tokio_runtime()
+                                        .spawn(queries::fetch_files_page(api, search_next, cursor))
+                                        .await;
+                                    let _ = this.update(cx, |app, cx| {
+                                        app.loading_more_keys.remove(&scope_key);
+                                        match res {
+                                            Ok(Ok(page)) => {
+                                                app.query_client.update(cx, |qc, cx| {
+                                                    queries::merge_files_page(qc, qkey, page, cx);
+                                                });
+                                            }
+                                            Ok(Err(e)) => app.set_toast(
+                                                format!("Load more failed: {}", e.message),
+                                                cx,
+                                            ),
+                                            Err(e) => app.set_toast(
+                                                format!("Load more failed: {e}"),
+                                                cx,
+                                            ),
+                                        }
+                                        cx.notify();
+                                    });
+                                })
+                                .detach();
+                            });
+                        }),
+                ),
         );
     }
 
@@ -2269,6 +2476,66 @@ fn render_search(
         );
     }
 
+    if let Some(cursor) = snap.data.as_ref().and_then(|d| d.next_cursor.as_ref()).map(|c| c.to_string()) {
+        let scope_key = format!("search:{}", params.scope_key());
+        let is_loading_more = app.loading_more_keys.contains(&scope_key);
+        let entity = entity.clone();
+        let params_next = params.clone();
+        list_body = list_body.child(
+            div()
+                .w_full()
+                .py(px(14.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    Button::new("load-more-search")
+                        .label(if is_loading_more { "Loading…" } else { "Load more" })
+                        .secondary()
+                        .with_size(HeroSize::Sm)
+                        .disabled(is_loading_more)
+                        .on_click(move |_, _, cx| {
+                            let cursor = cursor.clone();
+                            let scope_key = scope_key.clone();
+                            let params_next = params_next.clone();
+                            entity.update(cx, |this, cx| {
+                                if !this.loading_more_keys.insert(scope_key.clone()) {
+                                    return;
+                                }
+                                let api = this.api.clone();
+                                let qkey = queries::keys::search(&params_next.scope_key());
+                                cx.notify();
+                                cx.spawn(async move |this, cx| {
+                                    let res = gpui_tanstack::tokio_runtime()
+                                        .spawn(queries::fetch_search_page(api, params_next, cursor))
+                                        .await;
+                                    let _ = this.update(cx, |app, cx| {
+                                        app.loading_more_keys.remove(&scope_key);
+                                        match res {
+                                            Ok(Ok(page)) => {
+                                                app.query_client.update(cx, |qc, cx| {
+                                                    queries::merge_files_page(qc, qkey, page, cx);
+                                                });
+                                            }
+                                            Ok(Err(e)) => app.set_toast(
+                                                format!("Load more failed: {}", e.message),
+                                                cx,
+                                            ),
+                                            Err(e) => app.set_toast(
+                                                format!("Load more failed: {e}"),
+                                                cx,
+                                            ),
+                                        }
+                                        cx.notify();
+                                    });
+                                })
+                                .detach();
+                            });
+                        }),
+                ),
+        );
+    }
+
     card.child(
         div()
             .relative()
@@ -2419,6 +2686,24 @@ fn render_shared_browser(
                 .flex_row()
                 .items_center()
                 .gap(px(6.0))
+                .child(
+                    Button::new("shared-open-link-btn")
+                        .label("Open share link")
+                        .secondary()
+                        .with_size(HeroSize::Sm)
+                        .on_click({
+                            let entity = entity.clone();
+                            move |_, _, cx| {
+                                entity.update(cx, |this, cx| {
+                                    this.public_share_loaded = None;
+                                    this.public_share_error = None;
+                                    this.public_share_loading = false;
+                                    this.active_modal = Some(crate::ActiveModal::OpenShareLink);
+                                    cx.notify();
+                                });
+                            }
+                        }),
+                )
                 .child({
                     let active = params.view == FileViewMode::List;
                     let fg = if active { c.foreground } else { c.muted };
@@ -2981,6 +3266,65 @@ fn render_trash(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> AnyElem
                                             }
                                         }),
                                 ),
+                        ),
+                );
+            }
+            if let Some(cursor) = resp.next_cursor.as_ref().map(|c| c.to_string()) {
+                let scope_key = "trash".to_string();
+                let is_loading_more = app.loading_more_keys.contains(&scope_key);
+                let entity = entity.clone();
+                card = card.child(
+                    div()
+                        .w_full()
+                        .py(px(14.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            Button::new("load-more-trash")
+                                .label(if is_loading_more { "Loading…" } else { "Load more" })
+                                .secondary()
+                                .with_size(HeroSize::Sm)
+                                .disabled(is_loading_more)
+                                .on_click(move |_, _, cx| {
+                                    let cursor = cursor.clone();
+                                    let scope_key = scope_key.clone();
+                                    entity.update(cx, |this, cx| {
+                                        if !this.loading_more_keys.insert(scope_key.clone()) {
+                                            return;
+                                        }
+                                        let api = this.api.clone();
+                                        let qkey = queries::keys::trash();
+                                        cx.notify();
+                                        cx.spawn(async move |this, cx| {
+                                            let res = gpui_tanstack::tokio_runtime()
+                                                .spawn(queries::fetch_trash_page(api, cursor))
+                                                .await;
+                                            let _ = this.update(cx, |app, cx| {
+                                                app.loading_more_keys.remove(&scope_key);
+                                                match res {
+                                                    Ok(Ok(page)) => {
+                                                        app.query_client.update(cx, |qc, cx| {
+                                                            queries::merge_files_page(
+                                                                qc, qkey, page, cx,
+                                                            );
+                                                        });
+                                                    }
+                                                    Ok(Err(e)) => app.set_toast(
+                                                        format!("Load more failed: {}", e.message),
+                                                        cx,
+                                                    ),
+                                                    Err(e) => app.set_toast(
+                                                        format!("Load more failed: {e}"),
+                                                        cx,
+                                                    ),
+                                                }
+                                                cx.notify();
+                                            });
+                                        })
+                                        .detach();
+                                    });
+                                }),
                         ),
                 );
             }

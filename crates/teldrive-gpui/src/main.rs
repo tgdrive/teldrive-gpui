@@ -12,6 +12,8 @@ mod router;
 mod settings_view;
 mod tasks_view;
 mod theme;
+mod thumbs;
+mod transfers;
 mod views;
 
 use std::collections::{BTreeSet, HashMap};
@@ -92,6 +94,14 @@ pub enum ActiveModal {
     ConfirmTrash { ids: Vec<String> },
     ConfirmPurge { id: Uuid, name: String },
     ConfirmEmptyTrash,
+    FolderPicker {
+        ids: Vec<String>,
+        mode: ClipboardMode,
+        browse_parent_id: Option<Uuid>,
+        browse_path: String,
+        stack: Vec<(Option<Uuid>, String)>,
+    },
+    OpenShareLink,
 }
 
 #[derive(Clone, Debug)]
@@ -194,6 +204,18 @@ pub struct TeldriveApp {
     pub files_scroll: ScrollHandle,
     pub search_scroll: ScrollHandle,
     pub shared_scroll: ScrollHandle,
+    pub loading_more_keys: BTreeSet<String>,
+    pub transfers: Vec<transfers::TransferItem>,
+    pub transfer_shelf_open: bool,
+    pub transfer_poll_active: bool,
+    pub thumb_cache: std::cell::RefCell<HashMap<thumbs::ThumbKey, thumbs::ThumbState>>,
+    pub share_grant_input: Entity<InputState>,
+    pub share_grant_permission: SharePermission,
+    pub public_share_input: Entity<InputState>,
+    pub public_share_password_input: Entity<InputState>,
+    pub public_share_loaded: Option<teldrive_api::types::PublicShare>,
+    pub public_share_loading: bool,
+    pub public_share_error: Option<String>,
 }
 
 impl TeldriveApp {
@@ -201,6 +223,7 @@ impl TeldriveApp {
         initial_route: TeldriveRoute,
         start_demo: bool,
         initial_theme_choice: ThemeChoice,
+        saved_prefs: prefs::UserPrefs,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -230,6 +253,12 @@ impl TeldriveApp {
         let modal_input = cx.new(|cx| InputState::new(window, cx).placeholder("Enter name…"));
         let share_password_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Optional share password…"));
+        let share_grant_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Telegram user ID or @username…"));
+        let public_share_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Paste /share/<token> URL or token…"));
+        let public_share_password_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Share password (optional)…"));
         let server_url_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("https://teldrive.example.com")
         });
@@ -400,30 +429,43 @@ impl TeldriveApp {
             settings_created_key_secret: None,
             demo_users,
             pref_theme_choice: initial_theme_choice,
-            pref_locale: "en",
-            pref_thumbnails: true,
-            pref_thumbnail_width: 208.0,
-            pref_show_encryption: true,
-            pref_upload_encrypt: false,
-            pref_upload_conflict: "rename",
-            pref_upload_concurrency: 4.0,
-            pref_upload_part_size_mib: 512.0,
-            pref_reader_cache_enabled: true,
-            pref_reader_cache_limit_mib: 256,
-            pref_reader_cache_files: 14,
-            pref_reader_cache_bytes: 48 * 1024 * 1024,
-            pref_player_embedded_tracks: true,
-            pref_player_embedded_shares: false,
-            pref_caption_font_family: "sans",
-            pref_caption_font_size: "medium",
-            pref_caption_edge_style: "shadow",
-            pref_caption_font_scale: 100.0,
-            pref_caption_text_opacity: 100.0,
-            pref_caption_bg_opacity: 0.0,
-            pref_caption_line_height: 1.35,
-            pref_caption_text_color: "#ffffff",
-            pref_caption_bg_color: "#000000",
-            pref_caption_edge_color: "#000000",
+            pref_locale: prefs::intern_locale(&saved_prefs.locale),
+            pref_thumbnails: saved_prefs.thumbnails,
+            pref_thumbnail_width: saved_prefs.thumbnail_width.clamp(64.0, 1024.0),
+            pref_show_encryption: saved_prefs.show_encryption,
+            pref_upload_encrypt: saved_prefs.upload_encrypt,
+            pref_upload_conflict: prefs::intern_upload_conflict(&saved_prefs.upload_conflict),
+            pref_upload_concurrency: saved_prefs.upload_concurrency.clamp(1.0, 12.0),
+            pref_upload_part_size_mib: saved_prefs.upload_part_size_mib.clamp(64.0, 2048.0),
+            pref_reader_cache_enabled: saved_prefs.reader_cache_enabled,
+            pref_reader_cache_limit_mib: saved_prefs.reader_cache_limit_mib,
+            pref_reader_cache_files: prefs::reader_cache_usage().0,
+            pref_reader_cache_bytes: prefs::reader_cache_usage().1,
+            pref_player_embedded_tracks: saved_prefs.player_embedded_tracks,
+            pref_player_embedded_shares: saved_prefs.player_embedded_shares,
+            pref_caption_font_family: prefs::intern_caption_font_family(
+                &saved_prefs.caption_font_family,
+            ),
+            pref_caption_font_size: prefs::intern_caption_font_size(&saved_prefs.caption_font_size),
+            pref_caption_edge_style: prefs::intern_caption_edge_style(
+                &saved_prefs.caption_edge_style,
+            ),
+            pref_caption_font_scale: saved_prefs.caption_font_scale.clamp(50.0, 200.0),
+            pref_caption_text_opacity: saved_prefs.caption_text_opacity.clamp(0.0, 100.0),
+            pref_caption_bg_opacity: saved_prefs.caption_bg_opacity.clamp(0.0, 100.0),
+            pref_caption_line_height: saved_prefs.caption_line_height.clamp(1.0, 2.0),
+            pref_caption_text_color: prefs::intern_caption_color(
+                &saved_prefs.caption_text_color,
+                "#ffffff",
+            ),
+            pref_caption_bg_color: prefs::intern_caption_color(
+                &saved_prefs.caption_bg_color,
+                "#000000",
+            ),
+            pref_caption_edge_color: prefs::intern_caption_color(
+                &saved_prefs.caption_edge_color,
+                "#000000",
+            ),
             selected_ids: BTreeSet::new(),
             selected_files_meta: HashMap::new(),
             clipboard: None,
@@ -454,11 +496,51 @@ impl TeldriveApp {
             files_scroll: ScrollHandle::new(),
             search_scroll: ScrollHandle::new(),
             shared_scroll: ScrollHandle::new(),
+            loading_more_keys: BTreeSet::new(),
+            transfers: Vec::new(),
+            transfer_shelf_open: false,
+            transfer_poll_active: false,
+            thumb_cache: std::cell::RefCell::new(HashMap::new()),
+            share_grant_input,
+            share_grant_permission: SharePermission::Read,
+            public_share_input,
+            public_share_password_input,
+            public_share_loaded: None,
+            public_share_loading: false,
+            public_share_error: None,
         };
         if !start_demo && initial_route == TeldriveRoute::Login && app.api.has_session_cookies() {
             app.restore_persisted_session(cx);
         }
         app
+    }
+
+    pub fn save_prefs(&self) {
+        prefs::save(&prefs::UserPrefs {
+            theme: self.pref_theme_choice,
+            locale: self.pref_locale.to_string(),
+            thumbnails: self.pref_thumbnails,
+            thumbnail_width: self.pref_thumbnail_width,
+            show_encryption: self.pref_show_encryption,
+            upload_encrypt: self.pref_upload_encrypt,
+            upload_conflict: self.pref_upload_conflict.to_string(),
+            upload_concurrency: self.pref_upload_concurrency,
+            upload_part_size_mib: self.pref_upload_part_size_mib,
+            reader_cache_enabled: self.pref_reader_cache_enabled,
+            reader_cache_limit_mib: self.pref_reader_cache_limit_mib,
+            player_embedded_tracks: self.pref_player_embedded_tracks,
+            player_embedded_shares: self.pref_player_embedded_shares,
+            caption_font_family: self.pref_caption_font_family.to_string(),
+            caption_font_size: self.pref_caption_font_size.to_string(),
+            caption_edge_style: self.pref_caption_edge_style.to_string(),
+            caption_font_scale: self.pref_caption_font_scale,
+            caption_text_opacity: self.pref_caption_text_opacity,
+            caption_bg_opacity: self.pref_caption_bg_opacity,
+            caption_line_height: self.pref_caption_line_height,
+            caption_text_color: self.pref_caption_text_color.to_string(),
+            caption_bg_color: self.pref_caption_bg_color.to_string(),
+            caption_edge_color: self.pref_caption_edge_color.to_string(),
+        });
     }
 
     pub fn apply_server_config(&mut self, cx: &mut Context<Self>) -> String {
@@ -2073,6 +2155,28 @@ impl Render for TeldriveApp {
                             },
                         ))
                         .child(toolbar_icon_btn(
+                            "sel-move-picker",
+                            icons::FOLDER,
+                            c.foreground,
+                            default_hover_bg,
+                            {
+                                let entity = entity.clone();
+                                let ids = selected_vec.clone();
+                                move |_, _, cx| {
+                                    entity.update(cx, |this, cx| {
+                                        this.active_modal = Some(ActiveModal::FolderPicker {
+                                            ids: ids.clone(),
+                                            mode: ClipboardMode::Cut,
+                                            browse_parent_id: None,
+                                            browse_path: "/".to_string(),
+                                            stack: Vec::new(),
+                                        });
+                                        cx.notify();
+                                    });
+                                }
+                            },
+                        ))
+                        .child(toolbar_icon_btn(
                             "sel-bookmark",
                             icons::BOOKMARK,
                             if is_bookmarks_view { c.accent } else { c.foreground },
@@ -2180,10 +2284,34 @@ impl Render for TeldriveApp {
                                 icons::ARROW_DOWN_TO_LINE,
                                 c.foreground,
                                 default_hover_bg,
-                                move |_, _, cx| {
-                                    entity_dl.update(cx, |this, cx| {
-                                        this.set_toast("Download queued", cx);
-                                    });
+                                {
+                                    let ids_dl = selected_vec.clone();
+                                    move |_, _, cx| {
+                                        entity_dl.update(cx, |this, cx| {
+                                            let mut started = 0usize;
+                                            for id_str in &ids_dl {
+                                                let meta = this.selected_files_meta.get(id_str).cloned();
+                                                let is_file = meta
+                                                    .as_ref()
+                                                    .map(|(_, k)| *k == teldrive_api::types::FileKind::File)
+                                                    .unwrap_or(true);
+                                                if !is_file {
+                                                    continue;
+                                                }
+                                                if let Ok(uuid) = uuid::Uuid::parse_str(id_str) {
+                                                    let name = meta
+                                                        .map(|(n, _)| n)
+                                                        .filter(|n| !n.is_empty())
+                                                        .unwrap_or_else(|| format!("{id_str}.bin"));
+                                                    transfers::start_download(this, uuid, name, None, cx);
+                                                    started += 1;
+                                                }
+                                            }
+                                            if started == 0 {
+                                                this.set_toast("Select a file to download", cx);
+                                            }
+                                        });
+                                    }
                                 },
                             ))
                         })
@@ -2551,7 +2679,224 @@ impl Render for TeldriveApp {
                                             )
                                         }),
                                 )
-                            }),
+                            })
+                            .when_some(file_uuid, |d, fid| {
+                                let grants_api = self.api.clone();
+                                let grants_snap = self.query_client.update(cx, |qc, cx| {
+                                    queries::ensure_file_grants(qc, grants_api, fid, cx)
+                                });
+                                let grants = grants_snap
+                                    .data
+                                    .as_ref()
+                                    .map(|v| (**v).clone())
+                                    .unwrap_or_default();
+                                let grant_perm = self.share_grant_permission;
+                                let entity_grant = entity.clone();
+                                d.child(
+                                    div()
+                                        .pt(px(10.0))
+                                        .border_t_1()
+                                        .border_color(c.border)
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(8.0))
+                                        .child(Label::new("People with access"))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap(px(6.0))
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .child(
+                                                            Input::new(&self.share_grant_input)
+                                                                .secondary(),
+                                                        ),
+                                                )
+                                                .child(
+                                                    Button::new("share-grant-perm-toggle")
+                                                        .label(if grant_perm == SharePermission::Edit {
+                                                            "Edit"
+                                                        } else {
+                                                            "Read"
+                                                        })
+                                                        .secondary()
+                                                        .with_size(HeroSize::Sm)
+                                                        .on_click({
+                                                            let entity = entity.clone();
+                                                            move |_, _, cx| {
+                                                                entity.update(cx, |this, cx| {
+                                                                    this.share_grant_permission =
+                                                                        if this.share_grant_permission
+                                                                            == SharePermission::Edit
+                                                                        {
+                                                                            SharePermission::Read
+                                                                        } else {
+                                                                            SharePermission::Edit
+                                                                        };
+                                                                    cx.notify();
+                                                                });
+                                                            }
+                                                        }),
+                                                )
+                                                .child(
+                                                    Button::new("share-grant-add-btn")
+                                                        .label("Grant")
+                                                        .primary()
+                                                        .with_size(HeroSize::Sm)
+                                                        .on_click(move |_, _, cx| {
+                                                            entity_grant.update(cx, |this, cx| {
+                                                                let raw = this
+                                                                    .share_grant_input
+                                                                    .read(cx)
+                                                                    .value()
+                                                                    .trim()
+                                                                    .trim_start_matches('@')
+                                                                    .to_string();
+                                                                if raw.is_empty() {
+                                                                    this.set_toast(
+                                                                        "Enter a Telegram user ID or @username",
+                                                                        cx,
+                                                                    );
+                                                                    return;
+                                                                }
+                                                                let perm = this.share_grant_permission;
+                                                                if let Ok(uid) = raw.parse::<i64>() {
+                                                                    let api = this.api.clone();
+                                                                    this.query_client.update(cx, |qc, cx| {
+                                                                        queries::mutate_create_file_grant(
+                                                                            qc, api, fid, uid, perm, cx,
+                                                                        );
+                                                                    });
+                                                                    this.set_toast(
+                                                                        format!("Granted access to user {uid}"),
+                                                                        cx,
+                                                                    );
+                                                                } else {
+                                                                    let api = this.api.clone();
+                                                                    let q = raw.clone();
+                                                                    cx.spawn(async move |this, cx| {
+                                                                        let found = queries::search_users_direct(
+                                                                            api.clone(),
+                                                                            q.clone(),
+                                                                        )
+                                                                        .await;
+                                                                        let _ = this.update(cx, |app, cx| {
+                                                                            match found {
+                                                                                Ok(users) => {
+                                                                                    if let Some(u) = users.first() {
+                                                                                        let uid = u.user_id;
+                                                                                        let label = u
+                                                                                            .username
+                                                                                            .as_deref()
+                                                                                            .map(|s| format!("@{s}"))
+                                                                                            .unwrap_or_else(|| u.display_name.clone().unwrap_or_else(|| format!("User #{uid}")));
+                                                                                        app.query_client.update(cx, |qc, cx| {
+                                                                                            queries::mutate_create_file_grant(
+                                                                                                qc, api, fid, uid, perm, cx,
+                                                                                            );
+                                                                                        });
+                                                                                        app.set_toast(
+                                                                                            format!("Granted access to {label}"),
+                                                                                            cx,
+                                                                                        );
+                                                                                    } else {
+                                                                                        app.set_toast(
+                                                                                            format!("No Teldrive user matching \"{q}\""),
+                                                                                            cx,
+                                                                                        );
+                                                                                    }
+                                                                                }
+                                                                                Err(e) => {
+                                                                                    app.set_toast(
+                                                                                        format!("User lookup failed: {}", e.message),
+                                                                                        cx,
+                                                                                    );
+                                                                                }
+                                                                            }
+                                                                        });
+                                                                    })
+                                                                    .detach();
+                                                                }
+                                                            });
+                                                        }),
+                                                ),
+                                        )
+                                        .when(!grants.is_empty(), |col| {
+                                            let mut list = div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(4.0))
+                                                .max_h(px(140.0))
+                                                .overflow_hidden();
+                                            for (gidx, g) in grants.iter().enumerate() {
+                                                let grant_id = g.id;
+                                                let label = g
+                                                    .grantee_display_name
+                                                    .clone()
+                                                    .or_else(|| {
+                                                        g.grantee_username
+                                                            .as_ref()
+                                                            .map(|u| format!("@{u}"))
+                                                    })
+                                                    .unwrap_or_else(|| {
+                                                        format!("User #{}", g.grantee_user_id)
+                                                    });
+                                                let perm_str = if g.permission == SharePermission::Edit {
+                                                    "Edit"
+                                                } else {
+                                                    "Read"
+                                                };
+                                                let entity_r = entity.clone();
+                                                list = list.child(
+                                                    div()
+                                                        .px(px(8.0))
+                                                        .py(px(5.0))
+                                                        .rounded(px(6.0))
+                                                        .bg(c.surface_secondary)
+                                                        .flex()
+                                                        .flex_row()
+                                                        .items_center()
+                                                        .justify_between()
+                                                        .gap(px(8.0))
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(12.0))
+                                                                .text_color(c.foreground)
+                                                                .truncate()
+                                                                .child(format!("{label} · {perm_str}")),
+                                                        )
+                                                        .child(
+                                                            Button::new(SharedString::from(format!(
+                                                                "revoke-grant-{gidx}"
+                                                            )))
+                                                            .label("Revoke")
+                                                            .danger_soft()
+                                                            .with_size(HeroSize::Sm)
+                                                            .on_click(move |_, _, cx| {
+                                                                entity_r.update(cx, |this, cx| {
+                                                                    let api = this.api.clone();
+                                                                    this.query_client.update(cx, |qc, cx| {
+                                                                        queries::mutate_revoke_file_grant(
+                                                                            qc, api, grant_id, cx,
+                                                                        );
+                                                                    });
+                                                                    this.set_toast(
+                                                                        "Access grant revoked",
+                                                                        cx,
+                                                                    );
+                                                                });
+                                                            }),
+                                                        ),
+                                                );
+                                            }
+                                            col.child(list)
+                                        }),
+                                )
+                            })
                     )
                     .footer_child(
                         Button::new("modal-share-close")
@@ -2749,6 +3094,496 @@ impl Render for TeldriveApp {
                         }),
                 )
                 .into_any_element(),
+
+            ActiveModal::FolderPicker {
+                ids,
+                mode,
+                browse_parent_id,
+                browse_path,
+                stack,
+            } => {
+                let api = self.api.clone();
+                let snap = self.query_client.update(cx, |qc, cx| {
+                    queries::ensure_folder_picker_children(qc, api, browse_parent_id, cx)
+                });
+                let folders = snap
+                    .data
+                    .as_ref()
+                    .map(|d| d.items.clone())
+                    .unwrap_or_default();
+                let is_move = mode == ClipboardMode::Cut;
+                let title = if is_move {
+                    format!("Move {} item(s)", ids.len())
+                } else {
+                    format!("Copy {} item(s)", ids.len())
+                };
+                let mut folder_list = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .max_h(px(260.0))
+                    .overflow_hidden();
+
+                if !stack.is_empty() {
+                    let entity_up = entity.clone();
+                    let ids_up = ids.clone();
+                    let mut prev_stack = stack.clone();
+                    let (prev_pid, prev_path) = prev_stack.pop().unwrap_or((None, "/".to_string()));
+                    folder_list = folder_list.child(
+                        div()
+                            .id("folder-picker-up")
+                            .px(px(10.0))
+                            .py(px(7.0))
+                            .rounded(px(8.0))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(default_hover_bg))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .on_click(move |_, _, cx| {
+                                entity_up.update(cx, |this, cx| {
+                                    this.active_modal = Some(ActiveModal::FolderPicker {
+                                        ids: ids_up.clone(),
+                                        mode,
+                                        browse_parent_id: prev_pid,
+                                        browse_path: prev_path.clone(),
+                                        stack: prev_stack.clone(),
+                                    });
+                                    cx.notify();
+                                });
+                            })
+                            .child(icon_svg(icons::ARROW_LEFT, 14.0, c.muted))
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .text_color(c.muted)
+                                    .child(".. (Parent folder)"),
+                            ),
+                    );
+                }
+
+                if folders.is_empty() && snap.is_fetching {
+                    folder_list = folder_list.child(
+                        div()
+                            .p(px(12.0))
+                            .text_size(px(12.0))
+                            .text_color(c.muted)
+                            .child("Loading folders…"),
+                    );
+                } else if folders.is_empty() {
+                    folder_list = folder_list.child(
+                        div()
+                            .p(px(12.0))
+                            .text_size(px(12.0))
+                            .text_color(c.muted)
+                            .child("No subfolders here"),
+                    );
+                } else {
+                    for (fidx, folder) in folders.iter().enumerate() {
+                        let fid = folder.id;
+                        let fname = folder.name.clone();
+                        let next_path = if browse_path == "/" {
+                            format!("/{fname}")
+                        } else {
+                            format!("{}/{fname}", browse_path.trim_end_matches('/'))
+                        };
+                        let mut next_stack = stack.clone();
+                        next_stack.push((browse_parent_id, browse_path.clone()));
+                        let ids_c = ids.clone();
+                        let entity_f = entity.clone();
+                        folder_list = folder_list.child(
+                            div()
+                                .id(SharedString::from(format!("folder-pick-{fidx}")))
+                                .px(px(10.0))
+                                .py(px(7.0))
+                                .rounded(px(8.0))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(default_hover_bg))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(8.0))
+                                .on_click(move |_, _, cx| {
+                                    entity_f.update(cx, |this, cx| {
+                                        this.active_modal = Some(ActiveModal::FolderPicker {
+                                            ids: ids_c.clone(),
+                                            mode,
+                                            browse_parent_id: Some(fid),
+                                            browse_path: next_path.clone(),
+                                            stack: next_stack.clone(),
+                                        });
+                                        cx.notify();
+                                    });
+                                })
+                                .child(icon_svg(icons::FOLDER, 15.0, c.accent))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(px(13.0))
+                                        .text_color(c.foreground)
+                                        .truncate()
+                                        .child(fname),
+                                )
+                                .child(icon_svg(icons::CHEVRON_RIGHT, 12.0, c.muted)),
+                        );
+                    }
+                }
+
+                Modal::new(title)
+                    .description(format!("Destination: {browse_path}"))
+                    .on_close({
+                        let entity = entity.clone();
+                        move |_, _, cx| entity.update(cx, |this, cx| this.close_modal(cx))
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(
+                                        Button::new("fp-mode-move")
+                                            .label("Move")
+                                            .variant(if is_move {
+                                                heroui_components::ButtonVariant::Primary
+                                            } else {
+                                                heroui_components::ButtonVariant::Secondary
+                                            })
+                                            .with_size(HeroSize::Sm)
+                                            .on_click({
+                                                let entity = entity.clone();
+                                                let ids = ids.clone();
+                                                let bp = browse_path.clone();
+                                                let st = stack.clone();
+                                                move |_, _, cx| {
+                                                    entity.update(cx, |this, cx| {
+                                                        this.active_modal =
+                                                            Some(ActiveModal::FolderPicker {
+                                                                ids: ids.clone(),
+                                                                mode: ClipboardMode::Cut,
+                                                                browse_parent_id,
+                                                                browse_path: bp.clone(),
+                                                                stack: st.clone(),
+                                                            });
+                                                        cx.notify();
+                                                    });
+                                                }
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new("fp-mode-copy")
+                                            .label("Copy")
+                                            .variant(if !is_move {
+                                                heroui_components::ButtonVariant::Primary
+                                            } else {
+                                                heroui_components::ButtonVariant::Secondary
+                                            })
+                                            .with_size(HeroSize::Sm)
+                                            .on_click({
+                                                let entity = entity.clone();
+                                                let ids = ids.clone();
+                                                let bp = browse_path.clone();
+                                                let st = stack.clone();
+                                                move |_, _, cx| {
+                                                    entity.update(cx, |this, cx| {
+                                                        this.active_modal =
+                                                            Some(ActiveModal::FolderPicker {
+                                                                ids: ids.clone(),
+                                                                mode: ClipboardMode::Copy,
+                                                                browse_parent_id,
+                                                                browse_path: bp.clone(),
+                                                                stack: st.clone(),
+                                                            });
+                                                        cx.notify();
+                                                    });
+                                                }
+                                            }),
+                                    ),
+                            )
+                            .child(folder_list),
+                    )
+                    .footer_child(
+                        Button::new("fp-cancel")
+                            .label("Cancel")
+                            .ghost()
+                            .on_click({
+                                let entity = entity.clone();
+                                move |_, _, cx| entity.update(cx, |this, cx| this.close_modal(cx))
+                            }),
+                    )
+                    .footer_child(
+                        Button::new("fp-confirm")
+                            .label(if is_move { "Move here" } else { "Copy here" })
+                            .primary()
+                            .on_click({
+                                let entity = entity.clone();
+                                let ids = ids.clone();
+                                let dest_path = browse_path.clone();
+                                move |_, _, cx| {
+                                    entity.update(cx, |this, cx| {
+                                        let uuids: Vec<Uuid> = ids
+                                            .iter()
+                                            .filter_map(|s| Uuid::parse_str(s).ok())
+                                            .collect();
+                                        let count = uuids.len();
+                                        if !uuids.is_empty() && !this.demo_mode {
+                                            let api = this.api.clone();
+                                            this.query_client.update(cx, |qc, cx| {
+                                                if is_move {
+                                                    queries::mutate_bulk_move_files(
+                                                        qc,
+                                                        api,
+                                                        uuids,
+                                                        browse_parent_id,
+                                                        cx,
+                                                    );
+                                                } else {
+                                                    queries::mutate_copy_files(
+                                                        qc,
+                                                        api,
+                                                        uuids,
+                                                        browse_parent_id,
+                                                        cx,
+                                                    );
+                                                }
+                                            });
+                                        }
+                                        this.active_modal = None;
+                                        this.clear_selection(cx);
+                                        let verb = if is_move { "Moved" } else { "Copied" };
+                                        this.set_toast(
+                                            format!("{verb} {count} item(s) to {dest_path}"),
+                                            cx,
+                                        );
+                                    });
+                                }
+                            }),
+                    )
+                    .into_any_element()
+            }
+
+            ActiveModal::OpenShareLink => {
+                let loaded = self.public_share_loaded.clone();
+                let loading = self.public_share_loading;
+                let err_msg = self.public_share_error.clone();
+
+                Modal::new("Open public share link")
+                    .description("Paste a Teldrive /share/<token> URL or share token to inspect, preview, or download.")
+                    .on_close({
+                        let entity = entity.clone();
+                        move |_, _, cx| entity.update(cx, |this, cx| this.close_modal(cx))
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.0))
+                            .child(Label::new("Share URL or token"))
+                            .child(Input::new(&self.public_share_input).secondary())
+                            .child(Input::new(&self.public_share_password_input).secondary())
+                            .when(loading, |d| {
+                                d.child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(c.muted)
+                                        .child("Fetching share info…"),
+                                )
+                            })
+                            .when_some(err_msg, |d, err| {
+                                d.child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(c.danger)
+                                        .child(err),
+                                )
+                            })
+                            .when_some(loaded.clone(), |d, share| {
+                                let fname = share.file.name.clone();
+                                let fsize = share
+                                    .file
+                                    .size
+                                    .map(format::format_bytes)
+                                    .unwrap_or_else(|| "Folder".to_string());
+                                let fid = share.file.id;
+                                let file_entry = share.file.clone();
+                                let entity_dl = entity.clone();
+                                let entity_prev = entity.clone();
+                                d.child(
+                                    div()
+                                        .p(px(12.0))
+                                        .rounded(px(8.0))
+                                        .bg(c.surface_secondary)
+                                        .border_1()
+                                        .border_color(c.border)
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(8.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(14.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(c.foreground)
+                                                .truncate()
+                                                .child(fname.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(12.0))
+                                                .text_color(c.muted)
+                                                .child(format!(
+                                                    "{fsize} · {}",
+                                                    if share.password_protected {
+                                                        "Password protected"
+                                                    } else {
+                                                        "Public"
+                                                    }
+                                                )),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_row()
+                                                .gap(px(8.0))
+                                                .child(
+                                                    Button::new("public-share-download")
+                                                        .label("Download")
+                                                        .primary()
+                                                        .with_size(HeroSize::Sm)
+                                                        .on_click(move |_, _, cx| {
+                                                            let fname_c = fname.clone();
+                                                            let size_c = file_entry.size;
+                                                            entity_dl.update(cx, |this, cx| {
+                                                                transfers::start_download(
+                                                                    this,
+                                                                    fid,
+                                                                    fname_c.clone(),
+                                                                    size_c,
+                                                                    cx,
+                                                                );
+                                                                this.active_modal = None;
+                                                            });
+                                                        }),
+                                                )
+                                                .when_some(
+                                                    preview::classify_file(
+                                                        &share.file.name,
+                                                        share.file.mime_type.as_deref(),
+                                                        share.file.kind,
+                                                    ),
+                                                    |row, kind| {
+                                                        let item = preview::PreviewItem {
+                                                            id: share.file.id,
+                                                            name: share.file.name.clone(),
+                                                            mime_type: share.file.mime_type.clone(),
+                                                            size: share.file.size,
+                                                            kind,
+                                                        };
+                                                        row.child(
+                                                            Button::new("public-share-preview")
+                                                                .label("Preview")
+                                                                .secondary()
+                                                                .with_size(HeroSize::Sm)
+                                                                .on_click(move |_, _, cx| {
+                                                                    let item_c = item.clone();
+                                                                    entity_prev.update(
+                                                                        cx,
+                                                                        |this, cx| {
+                                                                            this.active_modal =
+                                                                                None;
+                                                                            this.open_preview(
+                                                                                vec![item_c],
+                                                                                0,
+                                                                                cx,
+                                                                            );
+                                                                        },
+                                                                    );
+                                                                }),
+                                                        )
+                                                    },
+                                                ),
+                                        ),
+                                )
+                            }),
+                    )
+                    .footer_child(
+                        Button::new("open-share-close")
+                            .label("Close")
+                            .ghost()
+                            .on_click({
+                                let entity = entity.clone();
+                                move |_, _, cx| entity.update(cx, |this, cx| this.close_modal(cx))
+                            }),
+                    )
+                    .footer_child(
+                        Button::new("open-share-fetch")
+                            .label("Load share")
+                            .primary()
+                            .on_click({
+                                let entity = entity.clone();
+                                move |_, _, cx| {
+                                    entity.update(cx, |this, cx| {
+                                        let raw = this
+                                            .public_share_input
+                                            .read(cx)
+                                            .value()
+                                            .trim()
+                                            .to_string();
+                                        if raw.is_empty() {
+                                            this.public_share_error =
+                                                Some("Enter a share URL or token".to_string());
+                                            cx.notify();
+                                            return;
+                                        }
+                                        let token = raw
+                                            .split("/share/")
+                                            .nth(1)
+                                            .unwrap_or(&raw)
+                                            .split(&['?', '#', '/'][..])
+                                            .next()
+                                            .unwrap_or("")
+                                            .trim()
+                                            .to_string();
+                                        let pw_raw = this
+                                            .public_share_password_input
+                                            .read(cx)
+                                            .value()
+                                            .trim()
+                                            .to_string();
+                                        let pw = (!pw_raw.is_empty()).then_some(pw_raw);
+                                        let api = this.api.clone();
+                                        this.public_share_loading = true;
+                                        this.public_share_error = None;
+                                        this.public_share_loaded = None;
+                                        cx.notify();
+                                        cx.spawn(async move |this, cx| {
+                                            let res = queries::fetch_public_share(api, token, pw).await;
+                                            let _ = this.update(cx, |app, cx| {
+                                                app.public_share_loading = false;
+                                                match res {
+                                                    Ok(share) => {
+                                                        app.public_share_loaded = Some(share);
+                                                    }
+                                                    Err(e) => {
+                                                        app.public_share_error = Some(e.message);
+                                                    }
+                                                }
+                                                cx.notify();
+                                            });
+                                        })
+                                        .detach();
+                                    });
+                                }
+                            }),
+                    )
+                    .into_any_element()
+            }
         });
 
         let toaster_el = self.build_toaster(is_dark);
@@ -2806,6 +3641,86 @@ impl Render for TeldriveApp {
                 }
                 if event.keystroke.key == "escape" {
                     this.on_close_overlay(&CloseOverlay, window, cx);
+                    return;
+                }
+                // File-browser shortcuts (only when no modal is open and no text input is focused)
+                if this.active_modal.is_some()
+                    || this.search_input.focus_handle(cx).is_focused(window)
+                    || this.modal_input.focus_handle(cx).is_focused(window)
+                    || this.share_password_input.focus_handle(cx).is_focused(window)
+                    || this.tasks_search_input.focus_handle(cx).is_focused(window)
+                    || this.settings_users_search.focus_handle(cx).is_focused(window)
+                    || this.settings_channel_name.focus_handle(cx).is_focused(window)
+                    || this.settings_bot_tokens.focus_handle(cx).is_focused(window)
+                    || this.settings_api_key_name.focus_handle(cx).is_focused(window)
+                {
+                    return;
+                }
+                let ctrl = event.keystroke.modifiers.control || event.keystroke.modifiers.platform;
+                let key = event.keystroke.key.as_str();
+                match (ctrl, key) {
+                    (true, "a") => {
+                        if let TeldriveRoute::Files(ref fs) = this.router.read(cx).current().clone() {
+                            let scope_key = queries::keys::files(&fs.scope_key());
+                            let snap = this
+                                .query_client
+                                .read(cx)
+                                .get_snapshot::<teldrive_api::types::ListFilesResponse>(
+                                    &scope_key,
+                                    std::time::Duration::from_secs(3600),
+                                );
+                            if let Some(resp) = snap.data {
+                                for f in &resp.items {
+                                    let id_s = f.id.to_string();
+                                    this.selected_ids.insert(id_s.clone());
+                                    this.selected_files_meta.insert(id_s, (f.name.clone(), f.kind));
+                                }
+                                cx.notify();
+                            }
+                        }
+                    }
+                    (true, "c") if !this.selected_ids.is_empty() => {
+                        this.set_clipboard(ClipboardMode::Copy, cx);
+                    }
+                    (true, "x") if !this.selected_ids.is_empty() => {
+                        this.set_clipboard(ClipboardMode::Cut, cx);
+                    }
+                    (true, "v") if this.clipboard.is_some() => {
+                        if let TeldriveRoute::Files(ref fs) = this.router.read(cx).current().clone() {
+                            let path = fs.path.clone();
+                            let parent_id = fs.parent_id;
+                            this.paste_clipboard(&path, parent_id, cx);
+                        }
+                    }
+                    (false, "delete") if !this.selected_ids.is_empty() => {
+                        let ids: Vec<String> = this.selected_ids.iter().cloned().collect();
+                        this.active_modal = Some(ActiveModal::ConfirmTrash { ids });
+                        cx.notify();
+                    }
+                    (false, "f2") if this.selected_ids.len() == 1 => {
+                        if let Some(id) = this.selected_ids.iter().next().cloned() {
+                            let cur_name = this
+                                .selected_files_meta
+                                .get(&id)
+                                .map(|(n, _)| n.clone())
+                                .unwrap_or_default();
+                            this.open_rename_modal(id, cur_name, window, cx);
+                        }
+                    }
+                    (false, "backspace") => {
+                        this.on_navigate_up(&NavigateUp, window, cx);
+                    }
+                    _ => {}
+                }
+            }))
+            .on_drop::<gpui::ExternalPaths>(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
+                let list: Vec<std::path::PathBuf> = paths.paths().to_vec();
+                if !list.is_empty() {
+                    let parent_id = match this.router.read(cx).current() {
+                        TeldriveRoute::Files(fs) => fs.parent_id,
+                        _ => None,
+                    };
+                    transfers::start_upload_paths(this, list, parent_id, cx);
                 }
             }))
             .when_some(desktop_sidebar_opt, |root, sb| root.child(sb))
@@ -2827,6 +3742,9 @@ impl Render for TeldriveApp {
             .when_some(mobile_drawer, |d, m| d.child(m))
             .when_some(modal_el, |d, m| d.child(m))
             .when_some(preview_overlay, |d, p| d.child(p))
+            .when_some(transfers::render_transfer_shelf(self, cx), |d, shelf| {
+                d.child(shelf)
+            })
             .child(toaster_el)
             .into_any_element()
     }
@@ -2920,6 +3838,7 @@ fn main() {
                         initial_route.clone(),
                         start_demo,
                         initial_theme_choice,
+                        saved_prefs.clone(),
                         window,
                         cx,
                     );
