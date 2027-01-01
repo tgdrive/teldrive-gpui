@@ -499,70 +499,29 @@ fn render_overview(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> AnyE
         ("0".to_string(), "0 B".to_string(), "0".to_string())
     };
 
-    let status_chip = if app.connecting {
-        Chip::new("Connecting…")
-            .soft()
-            .accent()
-            .with_size(HeroSize::Sm)
-    } else if let Some((ok, msg)) = &app.connection_status {
-        Chip::new(msg.clone())
-            .soft()
-            .color(if *ok {
-                HeroColor::Success
-            } else {
-                HeroColor::Danger
-            })
-            .with_size(HeroSize::Sm)
-    } else if app.demo_mode {
-        Chip::new("Demo Workspace")
-            .soft()
-            .color(HeroColor::Warning)
-            .with_size(HeroSize::Sm)
-    } else {
-        Chip::new("Live Server")
-            .soft()
-            .color(HeroColor::Success)
-            .with_size(HeroSize::Sm)
-    };
-
     let connection_rows = vec![
         settings_row(
             "Server URL",
             Some("URL of your self-hosted Teldrive instance (e.g. https://teldrive.example.com — /api is added automatically).".into()),
             div()
                 .w_full()
-                .child(
-                    Input::new(&app.server_url_input)
-                        .secondary()
-                        .prefix(icon_svg(icons::LINK, 14.0, c.muted)),
-                )
-                .into_any_element(),
-            false,
-            cx,
-        ),
-        settings_row(
-            "Session",
-            Some(
-                if app.api.has_refresh_cookie() {
-                    format!(
-                        "Active endpoint: {} • Cookies persisted locally with auto-refresh.",
-                        app.api.base_url()
-                    )
-                } else {
-                    format!("Active endpoint: {}", app.api.base_url())
-                }
-                .into(),
-            ),
-            div()
                 .flex()
                 .flex_row()
                 .items_center()
-                .justify_end()
                 .gap(px(8.0))
-                .child(status_chip)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            Input::new(&app.server_url_input)
+                                .secondary()
+                                .prefix(icon_svg(icons::LINK, 14.0, c.muted)),
+                        ),
+                )
                 .child(
                     Button::new("settings-connect-server")
-                        .label(if app.connecting { "Connecting…" } else { "Save & Verify" })
+                        .label(if app.connecting { "Connecting…" } else { "Save" })
                         .primary()
                         .with_size(HeroSize::Sm)
                         .disabled(app.connecting)
@@ -571,35 +530,6 @@ fn render_overview(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> AnyE
                             move |_, _, cx| {
                                 entity.update(cx, |this, cx| {
                                     this.connect_server(false, cx);
-                                });
-                            }
-                        }),
-                )
-                .child(
-                    Button::new("settings-refresh-session")
-                        .label("Refresh Session")
-                        .secondary()
-                        .with_size(HeroSize::Sm)
-                        .disabled(app.connecting || !app.api.has_refresh_cookie())
-                        .on_click({
-                            let entity = entity.clone();
-                            move |_, _, cx| {
-                                entity.update(cx, |this, cx| {
-                                    this.refresh_session_now(cx);
-                                });
-                            }
-                        }),
-                )
-                .child(
-                    Button::new("settings-logout")
-                        .label("Log out")
-                        .danger_soft()
-                        .with_size(HeroSize::Sm)
-                        .on_click({
-                            let entity = entity.clone();
-                            move |_, _, cx| {
-                                entity.update(cx, |this, cx| {
-                                    this.logout(cx);
                                 });
                             }
                         }),
@@ -689,9 +619,7 @@ fn render_overview(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> AnyE
                     let entity = entity.clone();
                     move |_, _, cx| {
                         entity.update(cx, |this, cx| {
-                            this.query_client.update(cx, |qc, cx| qc.clear(cx));
-                            this.navigate(TeldriveRoute::Login, true, cx);
-                            this.set_toast("Signed out", cx);
+                            this.logout(cx);
                         });
                     }
                 })
@@ -2356,8 +2284,6 @@ fn render_reader(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> AnyEle
 fn render_player(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> AnyElement {
     let c = cx.hero_theme().colors;
     let entity = cx.entity();
-    let embedded = app.pref_player_embedded_tracks;
-    let embedded_shares = app.pref_player_embedded_shares;
     let font_family = app.pref_caption_font_family;
     let font_size = app.pref_caption_font_size;
     let edge_style = app.pref_caption_edge_style;
@@ -2412,51 +2338,6 @@ fn render_player(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> AnyEle
             .into_any_element()
     };
 
-    let playback_rows = vec![
-        settings_row(
-            "Embedded audio & subtitle tracks",
-            Some("Probe video containers for embedded subtitles and alternate audio tracks.".into()),
-            Switch::new("pref-player-embedded")
-                .checked(embedded)
-                .label("Enable embedded tracks")
-                .on_change({
-                    let entity = entity.clone();
-                    move |checked, _, cx| {
-                        let checked = *checked;
-                        entity.update(cx, |this, cx| {
-                            this.pref_player_embedded_tracks = checked;
-                            this.save_prefs();
-                            cx.notify();
-                        });
-                    }
-                })
-                .into_any_element(),
-            false,
-            cx,
-        ),
-        settings_row(
-            "Embedded tracks on shared links",
-            Some("Allow public share viewers to switch embedded audio and subtitle tracks.".into()),
-            Switch::new("pref-player-embedded-shares")
-                .checked(embedded && embedded_shares)
-                .disabled(!embedded)
-                .label("Enable on shares")
-                .on_change({
-                    let entity = entity.clone();
-                    move |checked, _, cx| {
-                        let checked = *checked;
-                        entity.update(cx, |this, cx| {
-                            this.pref_player_embedded_shares = checked;
-                            this.save_prefs();
-                            cx.notify();
-                        });
-                    }
-                })
-                .into_any_element(),
-            true,
-            cx,
-        ),
-    ];
 
     let preview_font = match font_family {
         "serif" => "Georgia",
@@ -2638,15 +2519,8 @@ fn render_player(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> AnyEle
         .gap(px(24.0))
         .child(settings_page_header(
             "Player",
-            "Configure embedded media tracks and subtitle caption styling.",
+            "Customize subtitle caption styling for the built-in mpv player.",
             vec![],
-            cx,
-        ))
-        .child(settings_section(
-            "Playback",
-            Some("Embedded track detection for video streaming."),
-            vec![],
-            playback_rows,
             cx,
         ))
         .child(settings_section(
