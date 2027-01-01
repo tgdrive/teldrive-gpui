@@ -2190,7 +2190,8 @@ impl Render for TeldriveApp {
                         .overflow_y_scroll()
                         .track_scroll(&self.main_outlet_scroll)
                         .px(outlet_px)
-                        .py(outlet_py)
+                        .pt(outlet_py)
+                        .pb(px(120.0))
                         .child(views::render_active_route(self, window, cx)),
                 )
                 .child(Scrollbar::vertical(&self.main_outlet_scroll).mode(ScrollbarMode::Always))
@@ -2687,6 +2688,8 @@ impl Render for TeldriveApp {
                 let active_url = self.share_created_url.clone();
 
                 Modal::new(format!("Share \"{name}\""))
+                    .w(px(540.0))
+                    .max_w(px(600.0))
                     .description("Manage public link and collaborator access.")
                     .on_close({
                         let entity = entity.clone();
@@ -2694,9 +2697,21 @@ impl Render for TeldriveApp {
                     })
                     .child(
                         div()
+                            .w_full()
                             .flex()
                             .flex_col()
                             .gap(px(14.0))
+                            .on_mouse_down(gpui::MouseButton::Left, {
+                                let entity = entity.clone();
+                                move |_, _, cx| {
+                                    entity.update(cx, |this, cx| {
+                                        if this.open_select_id.is_some() {
+                                            this.open_select_id = None;
+                                            cx.notify();
+                                        }
+                                    });
+                                }
+                            })
                             .child(
                                 div()
                                     .flex()
@@ -3474,11 +3489,10 @@ impl Render for TeldriveApp {
                     format!("Copy {} item(s)", ids.len())
                 };
                 let mut folder_list = div()
+                    .w_full()
                     .flex()
                     .flex_col()
-                    .gap(px(4.0))
-                    .max_h(px(260.0))
-                    .overflow_hidden();
+                    .gap(px(4.0));
 
                 if !stack.is_empty() {
                     let entity_up = entity.clone();
@@ -3663,7 +3677,15 @@ impl Render for TeldriveApp {
                                             }),
                                     ),
                             )
-                            .child(folder_list),
+                            .child(
+                                div()
+                                    .id("folder-picker-scroll")
+                                    .w_full()
+                                    .max_h(px(280.0))
+                                    .overflow_y_scroll()
+                                    .pr(px(4.0))
+                                    .child(folder_list),
+                            ),
                     )
                     .footer_child(
                         Button::new("fp-cancel")
