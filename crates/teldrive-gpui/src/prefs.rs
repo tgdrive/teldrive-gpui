@@ -138,6 +138,41 @@ fn prefs_path() -> Option<PathBuf> {
             return Some(PathBuf::from(trimmed).join("teldrive-gpui").join("prefs.json"));
         }
     }
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            let trimmed = appdata.trim();
+            if !trimmed.is_empty() {
+                return Some(PathBuf::from(trimmed).join("teldrive-gpui").join("prefs.json"));
+            }
+        }
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            let trimmed = profile.trim();
+            if !trimmed.is_empty() {
+                return Some(
+                    PathBuf::from(trimmed)
+                        .join(".config")
+                        .join("teldrive-gpui")
+                        .join("prefs.json"),
+                );
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            let trimmed = home.trim();
+            if !trimmed.is_empty() {
+                return Some(
+                    PathBuf::from(trimmed)
+                        .join("Library")
+                        .join("Application Support")
+                        .join("teldrive-gpui")
+                        .join("prefs.json"),
+                );
+            }
+        }
+    }
     let home = std::env::var("HOME").ok()?;
     let trimmed = home.trim();
     if trimmed.is_empty() {
@@ -156,6 +191,33 @@ pub fn cache_root_dir() -> PathBuf {
         let trimmed = xdg.trim();
         if !trimmed.is_empty() {
             return PathBuf::from(trimmed).join("teldrive-gpui");
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            let trimmed = local.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed).join("teldrive-gpui").join("cache");
+            }
+        }
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            let trimmed = profile.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed).join(".cache").join("teldrive-gpui");
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            let trimmed = home.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed)
+                    .join("Library")
+                    .join("Caches")
+                    .join("teldrive-gpui");
+            }
         }
     }
     if let Ok(home) = std::env::var("HOME") {
@@ -179,6 +241,17 @@ pub fn default_downloads_dir() -> PathBuf {
     if let Ok(xdg) = std::env::var("XDG_DOWNLOAD_DIR") {
         let trimmed = xdg.trim();
         if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    #[cfg(target_os = "windows")]
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let trimmed = profile.trim();
+        if !trimmed.is_empty() {
+            let dl = PathBuf::from(trimmed).join("Downloads");
+            if dl.exists() || std::fs::create_dir_all(&dl).is_ok() {
+                return dl;
+            }
             return PathBuf::from(trimmed);
         }
     }

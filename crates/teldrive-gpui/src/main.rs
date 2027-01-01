@@ -210,7 +210,7 @@ pub struct TeldriveApp {
     pub preview: Option<preview::PreviewState>,
     pub preview_media_loop_active: bool,
     pub preview_owned_fullscreen: bool,
-    pub wayland_handles: Option<(usize, usize)>,
+    pub native_window: Option<preview::mpv::NativeWindowHandle>,
     pub preview_find_input: Entity<InputState>,
     pub pdf_password_input: Entity<InputState>,
     pub pdf_page_input: Entity<InputState>,
@@ -566,7 +566,7 @@ impl TeldriveApp {
             preview: None,
             preview_media_loop_active: false,
             preview_owned_fullscreen: false,
-            wayland_handles: None,
+            native_window: None,
             preview_find_input,
             pdf_password_input,
             pdf_page_input,
@@ -1617,17 +1617,40 @@ fn route_page_title(route: &TeldriveRoute) -> &'static str {
 
 impl Render for TeldriveApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        #[cfg(target_os = "linux")]
-        if self.wayland_handles.is_none() {
-            use raw_window_handle::{
-                HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
-            };
-            if let (Ok(dh), Ok(wh)) = (window.display_handle(), window.window_handle()) {
-                if let (RawDisplayHandle::Wayland(wd), RawWindowHandle::Wayland(ww)) =
-                    (dh.as_raw(), wh.as_raw())
-                {
-                    self.wayland_handles =
-                        Some((wd.display.as_ptr() as usize, ww.surface.as_ptr() as usize));
+        if self.native_window.is_none() {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            #[cfg(target_os = "linux")]
+            {
+                use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+                if let (Ok(dh), Ok(wh)) = (window.display_handle(), window.window_handle()) {
+                    if let (RawDisplayHandle::Wayland(wd), RawWindowHandle::Wayland(ww)) =
+                        (dh.as_raw(), wh.as_raw())
+                    {
+                        self.native_window = Some(preview::mpv::NativeWindowHandle::Wayland {
+                            display: wd.display.as_ptr() as usize,
+                            surface: ww.surface.as_ptr() as usize,
+                        });
+                    }
+                }
+            }
+            #[cfg(target_os = "macos")]
+            {
+                if let Ok(wh) = window.window_handle() {
+                    if let RawWindowHandle::AppKit(aw) = wh.as_raw() {
+                        self.native_window = Some(preview::mpv::NativeWindowHandle::AppKit {
+                            ns_view: aw.ns_view.as_ptr() as usize,
+                        });
+                    }
+                }
+            }
+            #[cfg(target_os = "windows")]
+            {
+                if let Ok(wh) = window.window_handle() {
+                    if let RawWindowHandle::Win32(ww) = wh.as_raw() {
+                        self.native_window = Some(preview::mpv::NativeWindowHandle::Win32 {
+                            hwnd: ww.hwnd.get(),
+                        });
+                    }
                 }
             }
         }
@@ -5553,7 +5576,7 @@ fn main() {
             theme::apply_teldrive_theme(start_dark, cx);
 
             cx.bind_keys([
-                KeyBinding::new("ctrl-k", FocusSearch, None),
+                KeyBinding::new("secondary-k", FocusSearch, None),
                 KeyBinding::new("alt-up", NavigateUp, None),
                 KeyBinding::new("escape", DismissOverlay, None),
             ]);

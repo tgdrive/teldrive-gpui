@@ -23,7 +23,9 @@ use heroui_components::ActiveHeroTheme as _;
 
 use crate::TeldriveApp;
 use crate::assets::{icon_svg, icons};
-use crate::preview::mpv::{AspectRatioPreset, CaptionStyleConfig, MpvEngine, MpvSnapshot};
+use crate::preview::mpv::{
+    AspectRatioPreset, CaptionStyleConfig, MpvEngine, MpvSnapshot, NativeWindowHandle,
+};
 
 pub const PLAYBACK_RATES: &[f64] = &[0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 
@@ -108,7 +110,7 @@ impl VideoPlayerState {
         cookie_header: Option<&str>,
         audio_only: bool,
         caption_cfg: &CaptionStyleConfig,
-        wayland_handles: Option<(usize, usize)>,
+        native_window: Option<NativeWindowHandle>,
     ) {
         self.last_snapshot_poll = None;
         self.gpu_surface_was_ready = false;
@@ -128,7 +130,7 @@ impl VideoPlayerState {
         self.context_menu_pos = None;
         self.last_activity = Instant::now();
 
-        match MpvEngine::new(audio_only, cookie_header, wayland_handles) {
+        match MpvEngine::new(audio_only, cookie_header, native_window) {
             Ok(mut engine) => {
                 engine.apply_caption_style(caption_cfg);
                 if let Err(err) = engine.load_url(&url) {

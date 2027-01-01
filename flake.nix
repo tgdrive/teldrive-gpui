@@ -25,12 +25,16 @@
             pkgs.openssl
             pkgs.mpv-unwrapped
           ];
+          darwinDeps = pkgs.lib.optionals pkgs.stdenv.isDarwin [
+            pkgs.mpv-unwrapped
+          ];
         in
         {
           default = pkgs.mkShell {
             nativeBuildInputs = [ pkgs.pkg-config ];
-            buildInputs = linuxDeps;
-            LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath linuxDeps;
+            buildInputs = linuxDeps ++ darwinDeps;
+            LD_LIBRARY_PATH = pkgs.lib.optionalString pkgs.stdenv.isLinux (pkgs.lib.makeLibraryPath linuxDeps);
+            DYLD_LIBRARY_PATH = pkgs.lib.optionalString pkgs.stdenv.isDarwin (pkgs.lib.makeLibraryPath darwinDeps);
           };
         });
     };

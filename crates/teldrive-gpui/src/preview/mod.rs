@@ -13,6 +13,8 @@ pub mod image_viewer;
 pub mod mpv;
 #[cfg(target_os = "linux")]
 pub mod mpv_gl;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub mod mpv_native;
 pub mod pdf_viewer;
 pub mod video_skin;
 
@@ -363,7 +365,7 @@ impl TeldriveApp {
                 let cookie = self.api.cookie_header_for_server();
                 let cfg = self.caption_style_config();
                 let audio_only = item.kind == ViewerKind::Audio;
-                let wl_handles = self.wayland_handles;
+                let native_window = self.native_window;
                 if let Some(ref mut p) = self.preview {
                     p.loading = false;
                     p.video.open_stream(
@@ -371,7 +373,7 @@ impl TeldriveApp {
                         cookie.as_deref(),
                         audio_only,
                         &cfg,
-                        wl_handles,
+                        native_window,
                     );
                 }
             }

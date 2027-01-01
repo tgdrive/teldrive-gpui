@@ -109,6 +109,41 @@ pub fn default_session_path() -> Option<PathBuf> {
             return Some(PathBuf::from(trimmed).join("teldrive-gpui").join("session.json"));
         }
     }
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            let trimmed = appdata.trim();
+            if !trimmed.is_empty() {
+                return Some(PathBuf::from(trimmed).join("teldrive-gpui").join("session.json"));
+            }
+        }
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            let trimmed = profile.trim();
+            if !trimmed.is_empty() {
+                return Some(
+                    PathBuf::from(trimmed)
+                        .join(".config")
+                        .join("teldrive-gpui")
+                        .join("session.json"),
+                );
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            let trimmed = home.trim();
+            if !trimmed.is_empty() {
+                return Some(
+                    PathBuf::from(trimmed)
+                        .join("Library")
+                        .join("Application Support")
+                        .join("teldrive-gpui")
+                        .join("session.json"),
+                );
+            }
+        }
+    }
     std::env::var("HOME")
         .ok()
         .filter(|h| !h.trim().is_empty())

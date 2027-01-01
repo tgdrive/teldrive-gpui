@@ -18,6 +18,20 @@ use smallvec::smallvec;
 
 #[cfg(target_os = "linux")]
 use crate::preview::mpv_gl::{SurfaceRect, WaylandMpvGl};
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use crate::preview::mpv_native::NativeMpvSurface;
+
+/// Platform-specific raw window handle used to host a GPU-accelerated `libmpv`
+/// video layer directly behind GPUI's transparent UI surface.
+#[derive(Clone, Copy, Debug)]
+pub enum NativeWindowHandle {
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    Wayland { display: usize, surface: usize },
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    AppKit { ns_view: usize },
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    Win32 { hwnd: isize },
+}
 
 #[repr(C)]
 pub(crate) struct MpvHandle {
@@ -130,7 +144,16 @@ unsafe impl Sync for MpvVtable {}
 
 impl MpvVtable {
     fn load() -> Result<Self, String> {
-        let candidates: &[&str] = if cfg!(target_os = "macos") {
+        let mut candidates: Vec<std::ffi::OsString> = Vec::new();
+
+        if let Ok(explicit) = std::env::var("TELDRIVE_MPV_LIB") {
+            let trimmed = explicit.trim();
+            if !trimmed.is_empty() {
+                candidates.push(trimmed.into());
+            }
+        }
+
+        let base_names: &[&str] = if cfg!(target_os = "macos") {
             &["libmpv.2.dylib", "libmpv.dylib"]
         } else if cfg!(target_os = "windows") {
             &["libmpv-2.dll", "mpv-2.dll", "mpv-1.dll"]
@@ -138,16 +161,54 @@ impl MpvVtable {
             &["libmpv.so.2", "libmpv.so", "libmpv.so.1"]
         };
 
-        let mut last_err = String::new();
-        for name in candidates {
-            match unsafe { Library::new(name) } {
-                Ok(lib) => return Self::from_library(lib),
-                Err(err) => last_err = format!("{name}: {err}"),
+        // Probe next to the executable (and ../Frameworks on macOS .app bundles) first.
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(dir) = exe.parent()
+        {
+            for name in base_names {
+                candidates.push(dir.join(name).into_os_string());
+            }
+            #[cfg(target_os = "macos")]
+            {
+                let frameworks = dir.join("../Frameworks");
+                for name in base_names {
+                    candidates.push(frameworks.join(name).into_os_string());
+                }
             }
         }
-        Err(format!(
-            "Could not load libmpv ({last_err}). Ensure mpv / libmpv.so.2 is installed."
-        ))
+
+        for name in base_names {
+            candidates.push((*name).into());
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            for p in [
+                "/opt/homebrew/lib/libmpv.2.dylib",
+                "/opt/homebrew/lib/libmpv.dylib",
+                "/usr/local/lib/libmpv.2.dylib",
+                "/usr/local/lib/libmpv.dylib",
+                "/opt/local/lib/libmpv.2.dylib",
+            ] {
+                candidates.push(p.into());
+            }
+        }
+
+        let mut last_err = String::new();
+        for name in &candidates {
+            match unsafe { Library::new(name) } {
+                Ok(lib) => return Self::from_library(lib),
+                Err(err) => last_err = format!("{}: {err}", name.to_string_lossy()),
+            }
+        }
+        let hint = if cfg!(target_os = "macos") {
+            "Install mpv via Homebrew (`brew install mpv`) or set TELDRIVE_MPV_LIB."
+        } else if cfg!(target_os = "windows") {
+            "Place `libmpv-2.dll` next to `teldrive-gpui.exe` or in PATH (or set TELDRIVE_MPV_LIB)."
+        } else {
+            "Ensure mpv / libmpv.so.2 is installed (or set TELDRIVE_MPV_LIB)."
+        };
+        Err(format!("Could not load libmpv ({last_err}). {hint}"))
     }
 
     fn from_library(lib: Library) -> Result<Self, String> {
@@ -355,6 +416,8 @@ pub struct MpvEngine {
     render_ctx: *mut MpvRenderContext,
     #[cfg(target_os = "linux")]
     gl_subsurface: Option<WaylandMpvGl>,
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    native_surface: Option<NativeMpvSurface>,
     wake: Arc<RenderWake>,
     latest_frame: Arc<Mutex<Option<Arc<RenderImage>>>>,
     frame_seq: Arc<AtomicU64>,
@@ -379,7 +442,7 @@ impl MpvEngine {
     pub fn new(
         audio_only: bool,
         cookie_header: Option<&str>,
-        wayland_handles: Option<(usize, usize)>,
+        native_window: Option<NativeWindowHandle>,
     ) -> Result<Self, String> {
         let vt = Arc::new(MpvVtable::load()?);
         let handle = unsafe { (vt.create)() };
@@ -395,16 +458,85 @@ impl MpvEngine {
             }
         };
 
-        let want_gl = cfg!(target_os = "linux") && !audio_only && wayland_handles.is_some();
-
-        set_opt("vo", if audio_only { "null" } else { "libmpv" });
-        if audio_only {
-            set_opt("vid", "no");
+        // On macOS/Windows, create a native video host surface (NSView / HWND) behind
+        // GPUI's transparent window and let libmpv drive Metal/D3D11/Vulkan via `wid`.
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let native_surface: Option<NativeMpvSurface> = if !audio_only {
+            match native_window {
+                #[cfg(target_os = "macos")]
+                Some(NativeWindowHandle::AppKit { ns_view }) => {
+                    match NativeMpvSurface::create_macos(ns_view) {
+                        Ok(s) => Some(s),
+                        Err(err) => {
+                            eprintln!("macOS native mpv surface unavailable, falling back to sw: {err}");
+                            None
+                        }
+                    }
+                }
+                #[cfg(target_os = "windows")]
+                Some(NativeWindowHandle::Win32 { hwnd }) => {
+                    match NativeMpvSurface::create_windows(hwnd) {
+                        Ok(s) => Some(s),
+                        Err(err) => {
+                            eprintln!("Windows native mpv surface unavailable, falling back to sw: {err}");
+                            None
+                        }
+                    }
+                }
+                _ => None,
+            }
         } else {
+            None
+        };
+
+        let want_native_wid = {
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            {
+                native_surface.is_some()
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            {
+                false
+            }
+        };
+
+        let want_gl = cfg!(target_os = "linux")
+            && !audio_only
+            && matches!(native_window, Some(NativeWindowHandle::Wayland { .. }));
+
+        let want_gpu = want_gl || want_native_wid;
+
+        if audio_only {
+            set_opt("vo", "null");
+            set_opt("vid", "no");
+        } else if want_native_wid {
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            if let Some(ref surface) = native_surface {
+                set_opt("wid", &surface.wid().to_string());
+            }
+            set_opt("vo", "gpu-next,gpu");
+            set_opt("hwdec", "auto");
+            set_opt("vd-lavc-threads", "0");
+            set_opt("fbo-format", "rgba16f");
+            set_opt("dither-depth", "auto");
+            set_opt("target-prim", "bt.709");
+            set_opt("target-trc", "srgb");
+            set_opt("tone-mapping", "bt.2390");
+            set_opt("hdr-compute-peak", "yes");
+            set_opt("blend-subtitles", "no");
+            set_opt("sub-scale-with-window", "yes");
+            set_opt("sub-scale-by-window", "yes");
+            set_opt("sub-use-margins", "no");
+            set_opt("sub-ass-force-margins", "no");
+            set_opt("sub-margin-y", "24");
+            set_opt("framedrop", "vo");
+            set_opt("keep-open", "yes");
+        } else {
+            set_opt("vo", "libmpv");
             // Try zero-copy GPU hwdec first, falling back to v4l2m2m-copy (e.g. Qualcomm Iris).
             set_opt("hwdec", "auto,v4l2m2m-copy");
             set_opt("vd-lavc-threads", "0");
-            if want_gl {
+            if want_gpu {
                 // Full mpv GPU shader quality: 16-bit float pipeline, accurate sRGB output
                 // matching desktop displays/browsers, BT.2390 HDR tone-mapping with dynamic peak,
                 // proper 10-bit -> 8-bit dithering, and crisp native-res subtitles.
@@ -469,7 +601,10 @@ impl MpvEngine {
 
         #[cfg(target_os = "linux")]
         if !audio_only
-            && let Some((wl_dpy, wl_surf)) = wayland_handles
+            && let Some(NativeWindowHandle::Wayland {
+                display: wl_dpy,
+                surface: wl_surf,
+            }) = native_window
         {
             match WaylandMpvGl::start(
                 Arc::clone(&vt),
@@ -487,9 +622,9 @@ impl MpvEngine {
             }
         }
         #[cfg(not(target_os = "linux"))]
-        let _ = wayland_handles;
+        let _ = native_window;
 
-        let need_sw = !audio_only && {
+        let need_sw = !audio_only && !want_native_wid && {
             #[cfg(target_os = "linux")]
             {
                 gl_subsurface.is_none()
@@ -618,6 +753,8 @@ impl MpvEngine {
             render_ctx,
             #[cfg(target_os = "linux")]
             gl_subsurface,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            native_surface,
             wake,
             latest_frame,
             frame_seq,
@@ -1059,7 +1196,11 @@ impl MpvEngine {
         {
             self.gl_subsurface.is_some()
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        {
+            self.native_surface.is_some()
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
         {
             false
         }
@@ -1070,7 +1211,11 @@ impl MpvEngine {
         {
             self.gl_subsurface.as_ref().is_some_and(|g| g.is_ready())
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        {
+            self.native_surface.as_ref().is_some_and(|s| s.is_ready())
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
         {
             false
         }
@@ -1087,7 +1232,11 @@ impl MpvEngine {
                 scale,
             });
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        if let Some(ref surface) = self.native_surface {
+            surface.set_rect(x, y, width, height, scale);
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
         let _ = (x, y, width, height, scale);
     }
 
@@ -1102,7 +1251,7 @@ impl MpvEngine {
 
 impl Drop for MpvEngine {
     fn drop(&mut self) {
-        // Destroy GL subsurface & its mpv render context BEFORE terminating mpv handle.
+        // Destroy Linux GL subsurface & its mpv render context BEFORE terminating mpv handle.
         #[cfg(target_os = "linux")]
         {
             self.gl_subsurface.take();
@@ -1128,6 +1277,12 @@ impl Drop for MpvEngine {
                 (self.vt.terminate_destroy)(self.handle);
                 self.handle = std::ptr::null_mut();
             }
+        }
+        // On macOS/Windows `wid` mode, tear down the native NSView/HWND AFTER mpv_terminate_destroy
+        // so mpv cleanly detaches its Metal/D3D11/Vulkan swapchain first.
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        {
+            self.native_surface.take();
         }
     }
 }
