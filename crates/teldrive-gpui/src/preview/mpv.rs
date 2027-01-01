@@ -409,8 +409,10 @@ impl MpvEngine {
                 set_opt("tone-mapping", "auto");
                 set_opt("blend-subtitles", "no");
                 set_opt("sub-scale-with-window", "yes");
+                set_opt("sub-scale-by-window", "yes");
                 set_opt("sub-use-margins", "yes");
-                set_opt("sub-margin-y", "28");
+                set_opt("sub-ass-force-margins", "yes");
+                set_opt("sub-margin-y", "34");
             } else {
                 set_opt("sws-scaler", "fast-bilinear");
                 set_opt("sws-fast", "yes");
@@ -846,53 +848,25 @@ impl MpvEngine {
     }
 
     pub fn set_aspect_ratio(&self, preset: AspectRatioPreset) {
-        match preset {
-            AspectRatioPreset::Default => {
-                self.set_property_str("video-aspect-override", "-1");
-                self.set_property_f64("panscan", 0.0);
-                self.set_property_str("keepaspect", "yes");
-            }
-            AspectRatioPreset::Fill => {
-                self.set_property_str("video-aspect-override", "-1");
-                self.set_property_f64("panscan", 1.0);
-                self.set_property_str("keepaspect", "yes");
-            }
-            AspectRatioPreset::Stretch => {
-                self.set_property_str("video-aspect-override", "-1");
-                self.set_property_f64("panscan", 0.0);
-                self.set_property_str("keepaspect", "no");
-            }
-            AspectRatioPreset::Ratio16_9 => {
-                self.set_property_str("video-aspect-override", "16:9");
-                self.set_property_f64("panscan", 0.0);
-                self.set_property_str("keepaspect", "yes");
-            }
-            AspectRatioPreset::Ratio16_10 => {
-                self.set_property_str("video-aspect-override", "16:10");
-                self.set_property_f64("panscan", 0.0);
-                self.set_property_str("keepaspect", "yes");
-            }
-            AspectRatioPreset::Ratio4_3 => {
-                self.set_property_str("video-aspect-override", "4:3");
-                self.set_property_f64("panscan", 0.0);
-                self.set_property_str("keepaspect", "yes");
-            }
-            AspectRatioPreset::Ratio21_9 => {
-                self.set_property_str("video-aspect-override", "21:9");
-                self.set_property_f64("panscan", 0.0);
-                self.set_property_str("keepaspect", "yes");
-            }
-            AspectRatioPreset::Ratio239_1 => {
-                self.set_property_str("video-aspect-override", "2.39:1");
-                self.set_property_f64("panscan", 0.0);
-                self.set_property_str("keepaspect", "yes");
-            }
-            AspectRatioPreset::Ratio1_1 => {
-                self.set_property_str("video-aspect-override", "1:1");
-                self.set_property_f64("panscan", 0.0);
-                self.set_property_str("keepaspect", "yes");
-            }
-        }
+        let (aspect, panscan, keepaspect, ass_video_data) = match preset {
+            AspectRatioPreset::Default => ("-1", 0.0, "yes", "all"),
+            AspectRatioPreset::Fill => ("-1", 1.0, "yes", "all"),
+            AspectRatioPreset::Stretch => ("-1", 0.0, "no", "none"),
+            AspectRatioPreset::Ratio16_9 => ("16:9", 0.0, "yes", "none"),
+            AspectRatioPreset::Ratio16_10 => ("16:10", 0.0, "yes", "none"),
+            AspectRatioPreset::Ratio4_3 => ("4:3", 0.0, "yes", "none"),
+            AspectRatioPreset::Ratio21_9 => ("21:9", 0.0, "yes", "none"),
+            AspectRatioPreset::Ratio239_1 => ("2.39:1", 0.0, "yes", "none"),
+            AspectRatioPreset::Ratio1_1 => ("1:1", 0.0, "yes", "none"),
+        };
+        self.set_property_str("video-aspect-override", aspect);
+        self.set_property_f64("panscan", panscan);
+        self.set_property_str("keepaspect", keepaspect);
+        // Keep both SRT and ASS/SSA subtitles anchored cleanly inside the visible viewport
+        // across panscan/crop and aspect overrides, and prevent subtitle stretching.
+        self.set_property_str("sub-use-margins", "yes");
+        self.set_property_str("sub-ass-force-margins", "yes");
+        self.set_property_str("sub-ass-use-video-data", ass_video_data);
     }
 
     pub fn poll_snapshot(&mut self) -> MpvSnapshot {
