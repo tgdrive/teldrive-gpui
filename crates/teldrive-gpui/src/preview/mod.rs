@@ -14,10 +14,12 @@ pub mod mpv;
 pub mod pdf_viewer;
 pub mod video_skin;
 
+use std::cell::Cell;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent,
+    AnyElement, Context, Focusable as _, FontWeight, InteractiveElement as _, IntoElement,
+    KeyDownEvent,
     MouseButton, ParentElement, StatefulInteractiveElement as _, Styled, Window, div,
     prelude::FluentBuilder as _, px,
 };
@@ -188,6 +190,7 @@ pub struct PreviewState {
     pub code: CodeViewerState,
     pub video: VideoPlayerState,
     pub pdf: PdfViewerState,
+    pub needs_focus: Cell<bool>,
 }
 
 impl PreviewState {
@@ -203,6 +206,7 @@ impl PreviewState {
             code: CodeViewerState::new(),
             video: VideoPlayerState::new(),
             pdf: PdfViewerState::new(),
+            needs_focus: Cell::new(true),
         }
     }
 
@@ -422,7 +426,7 @@ impl TeldriveApp {
 pub fn handle_preview_key_down(
     app: &mut TeldriveApp,
     event: &KeyDownEvent,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut Context<TeldriveApp>,
 ) -> bool {
     let Some(ref p) = app.preview else {
@@ -432,8 +436,29 @@ pub fn handle_preview_key_down(
         return false;
     };
     let key = event.keystroke.key.as_str();
+    let mods = event.keystroke.modifiers;
+
+    let find_focused = app
+        .preview_find_input
+        .read(cx)
+        .focus_handle(cx)
+        .is_focused(window);
+    let pwd_focused = app
+        .pdf_password_input
+        .read(cx)
+        .focus_handle(cx)
+        .is_focused(window);
+    let page_focused = app
+        .pdf_page_input
+        .read(cx)
+        .focus_handle(cx)
+        .is_focused(window);
 
     if key == "escape" {
+        if pwd_focused || page_focused {
+            window.focus(&app.preview_focus_handle, cx);
+            return true;
+        }
         if let Some(ref mut p) = app.preview {
             if p.video.settings_menu.is_some() || p.video.context_menu_pos.is_some() {
                 p.video.settings_menu = None;
@@ -441,14 +466,64 @@ pub fn handle_preview_key_down(
                 cx.notify();
                 return true;
             }
-            if p.pdf.find_open {
+            if p.pdf.find_open || find_focused {
                 p.pdf.find_open = false;
+                window.focus(&app.preview_focus_handle, cx);
                 cx.notify();
                 return true;
             }
         }
         app.close_preview(cx);
         return true;
+    }
+
+    // Handle Enter inside preview text inputs, and let normal typing pass through.
+    if find_focused || pwd_focused || page_focused {
+        if key == "enter" {
+            if pwd_focused {
+                let pwd = app.pdf_password_input.read(cx).value().to_string();
+                if let Some(ref mut p) = app.preview {
+                    p.pdf.unlock_with_password(pwd);
+                    if !p.pdf.needs_password {
+                        window.focus(&app.preview_focus_handle, cx);
+                    }
+                    cx.notify();
+                }
+                return true;
+            }
+            if find_focused {
+                if let Some(ref mut p) = app.preview {
+                    if item.kind == ViewerKind::Pdf {
+                        p.pdf.step_find(if mods.shift { -1 } else { 1 });
+                    } else if item.kind == ViewerKind::Text {
+                        if mods.shift {
+                            p.code.prev_match();
+                        } else {
+                            p.code.next_match();
+                        }
+                    }
+                    cx.notify();
+                }
+                return true;
+            }
+            if page_focused {
+                let raw = app.pdf_page_input.read(cx).value().trim().to_string();
+                if let Ok(page_1based) = raw.parse::<usize>()
+                    && let Some(ref mut p) = app.preview
+                {
+                    p.pdf.go_to_page(page_1based.saturating_sub(1));
+                    cx.notify();
+                }
+                window.focus(&app.preview_focus_handle, cx);
+                return true;
+            }
+        }
+        if key == "f" && (mods.control || mods.platform) {
+            let fh = app.preview_find_input.read(cx).focus_handle(cx);
+            window.focus(&fh, cx);
+            return true;
+        }
+        return false;
     }
 
     // Video / Audio hotkeys (matching `@videojs/react` v10 skin)
@@ -611,17 +686,44 @@ pub fn handle_preview_key_down(
         }
     }
 
-    // PDF Reader hotkeys
+    // PDF Reader hotkeys (standard desktop PDF reader navigation)
     if item.kind == ViewerKind::Pdf {
         if let Some(ref mut p) = app.preview {
             match key {
-                "left" | "pageup" => {
+                "down" | "j" => {
+                    p.pdf.scroll_canvas_by(110.0);
+                    cx.notify();
+                    return true;
+                }
+                "up" | "k" => {
+                    p.pdf.scroll_canvas_by(-110.0);
+                    cx.notify();
+                    return true;
+                }
+                "space" => {
+                    let delta = if mods.shift { -520.0 } else { 520.0 };
+                    p.pdf.scroll_canvas_by(delta);
+                    cx.notify();
+                    return true;
+                }
+                "left" | "pageup" | "p" => {
                     p.pdf.prev_page();
                     cx.notify();
                     return true;
                 }
-                "right" | "pagedown" => {
+                "right" | "pagedown" | "n" => {
                     p.pdf.next_page();
+                    cx.notify();
+                    return true;
+                }
+                "home" => {
+                    p.pdf.go_to_page(0);
+                    cx.notify();
+                    return true;
+                }
+                "end" => {
+                    let last = p.pdf.page_count().saturating_sub(1);
+                    p.pdf.go_to_page(last);
                     cx.notify();
                     return true;
                 }
@@ -630,7 +732,7 @@ pub fn handle_preview_key_down(
                     cx.notify();
                     return true;
                 }
-                "-" => {
+                "-" | "_" => {
                     p.pdf.zoom_out();
                     cx.notify();
                     return true;
@@ -640,13 +742,41 @@ pub fn handle_preview_key_down(
                     cx.notify();
                     return true;
                 }
-                "r" => {
-                    p.pdf.rotate_cw();
+                "w" => {
+                    p.pdf.fit_width();
                     cx.notify();
                     return true;
                 }
-                "f" if event.keystroke.modifiers.control || event.keystroke.modifiers.platform => {
-                    p.pdf.toggle_find();
+                "r" => {
+                    if mods.shift {
+                        p.pdf.rotate_ccw();
+                    } else {
+                        p.pdf.rotate_cw();
+                    }
+                    cx.notify();
+                    return true;
+                }
+                "s" => {
+                    p.pdf.toggle_default_sidebar();
+                    cx.notify();
+                    return true;
+                }
+                "f" if mods.control || mods.platform => {
+                    p.pdf.find_open = true;
+                    let fh = app.preview_find_input.read(cx).focus_handle(cx);
+                    window.focus(&fh, cx);
+                    cx.notify();
+                    return true;
+                }
+                "/" => {
+                    p.pdf.find_open = true;
+                    let fh = app.preview_find_input.read(cx).focus_handle(cx);
+                    window.focus(&fh, cx);
+                    cx.notify();
+                    return true;
+                }
+                "enter" if p.pdf.find_open && !p.pdf.find_matches.is_empty() => {
+                    p.pdf.step_find(if mods.shift { -1 } else { 1 });
                     cx.notify();
                     return true;
                 }
@@ -678,6 +808,9 @@ pub fn render_preview_overlay(
     let item = preview.current_item()?;
     let c = cx.hero_theme().colors;
     let entity = cx.entity().clone();
+    if preview.needs_focus.replace(false) {
+        window.focus(&app.preview_focus_handle, cx);
+    }
 
     let backdrop_bg = gpui::hsla(0.0, 0.0, 0.03, 0.90);
     let header_bg = gpui::hsla(0.0, 0.0, 0.07, 0.92);
@@ -928,6 +1061,7 @@ pub fn render_preview_overlay(
 
     let modal_shell = div()
         .id("preview-dialog-shell")
+        .track_focus(&app.preview_focus_handle)
         .size_full()
         .when(!is_fullscreen, |d| {
             d.rounded(px(16.0))
@@ -939,6 +1073,11 @@ pub fn render_preview_overlay(
         .flex()
         .flex_col()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+            if handle_preview_key_down(this, event, window, cx) {
+                cx.stop_propagation();
+            }
+        }))
         .child(header)
         .child(body);
 

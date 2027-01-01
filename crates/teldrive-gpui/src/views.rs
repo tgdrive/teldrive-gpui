@@ -5,6 +5,7 @@ use gpui::{
     Pixels, SharedString, StatefulInteractiveElement as _, Styled, Window, canvas, div, point,
     prelude::FluentBuilder as _, px,
 };
+use gpui_base::{Scrollbar, ScrollbarMode};
 use heroui_components::{
     ActiveHeroTheme as _, Alert, Button, Card, CardDescription, CardHeader,
     CardTitle, Checkbox, Chip, Disableable as _, EmptyState, HeroColor, HeroSize, Input,
@@ -1487,12 +1488,19 @@ fn render_file_browser_card(
         return card
             .child(
                 div()
-                    .id(SharedString::from(format!("fb-grid-scroll-{pane_id}")))
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .overflow_y_scroll()
-                    .child(grid),
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("fb-grid-scroll-{pane_id}")))
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&app.files_scroll)
+                            .child(grid),
+                    )
+                    .child(Scrollbar::vertical(&app.files_scroll).mode(ScrollbarMode::Always)),
             )
             .into_any_element();
     }
@@ -1500,10 +1508,9 @@ fn render_file_browser_card(
     // List view: exact 3-column `ListFile` matching `file-browser.tsx`
     let mut list_body = div()
         .id(SharedString::from(format!("fb-list-scroll-{pane_id}")))
-        .flex_1()
-        .min_h_0()
-        .w_full()
+        .size_full()
         .overflow_y_scroll()
+        .track_scroll(&app.files_scroll)
         .flex()
         .flex_col();
     for (idx, file) in items.iter().enumerate() {
@@ -1688,7 +1695,16 @@ fn render_file_browser_card(
         );
     }
 
-    card.child(list_body).into_any_element()
+    card.child(
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(list_body)
+            .child(Scrollbar::vertical(&app.files_scroll).mode(ScrollbarMode::Always)),
+    )
+    .into_any_element()
 }
 
 fn render_search(
@@ -2067,10 +2083,9 @@ fn render_search(
     let show_mod_col = vw >= 1024.0;
     let mut list_body = div()
         .id("search-list-scroll")
-        .flex_1()
-        .min_h_0()
-        .w_full()
+        .size_full()
         .overflow_y_scroll()
+        .track_scroll(&app.search_scroll)
         .flex()
         .flex_col();
     for (idx, file) in items.iter().enumerate() {
@@ -2215,7 +2230,16 @@ fn render_search(
         );
     }
 
-    card.child(list_body).into_any_element()
+    card.child(
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(list_body)
+            .child(Scrollbar::vertical(&app.search_scroll).mode(ScrollbarMode::Always)),
+    )
+    .into_any_element()
 }
 
 fn render_shared_browser(
@@ -2539,22 +2563,28 @@ fn render_shared_browser(
         return card
             .child(
                 div()
-                    .id("shared-grid-scroll")
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .overflow_y_scroll()
-                    .child(grid),
+                    .child(
+                        div()
+                            .id("shared-grid-scroll")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&app.shared_scroll)
+                            .child(grid),
+                    )
+                    .child(Scrollbar::vertical(&app.shared_scroll).mode(ScrollbarMode::Always)),
             )
             .into_any_element();
     }
 
     let mut list_body = div()
         .id("shared-list-scroll")
-        .flex_1()
-        .min_h_0()
-        .w_full()
+        .size_full()
         .overflow_y_scroll()
+        .track_scroll(&app.shared_scroll)
         .flex()
         .flex_col();
 
@@ -2655,7 +2685,16 @@ fn render_shared_browser(
         );
     }
 
-    card.child(list_body).into_any_element()
+    card.child(
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(list_body)
+            .child(Scrollbar::vertical(&app.shared_scroll).mode(ScrollbarMode::Always)),
+    )
+    .into_any_element()
 }
 
 fn render_trash(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> AnyElement {

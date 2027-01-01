@@ -1,18 +1,20 @@
 //! Native PDF reader powered by `pdfcraft-render` with a custom GPUI UI
 //! matching `teldrive/ui/src/components/viewers/pdfjs-reader.tsx`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use gpui::{
-    AnyElement, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement,
-    RenderImage, StatefulInteractiveElement as _, Styled, StyledImage as _, Window, div, img,
+    AnyElement, Context, Entity, Focusable as _, FontWeight, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement, RenderImage, ScrollDelta, ScrollEvent, ScrollHandle,
+    StatefulInteractiveElement as _, Styled, StyledImage as _, Window, div, img, point,
     prelude::FluentBuilder as _, px,
 };
+use gpui_base::{Scrollbar, ScrollbarAxis, ScrollbarMode};
 use heroui_components::{ActiveHeroTheme as _, Button, HeroSize, Input, InputState, Sizable as _};
 use pdfcraft_render::{
     DocInfo, OpenError, OutlineItem, PageRenderer, PageText, ReadingColors, ReadingParams,
-    RenderConfig, RenderRequest, RequestKind,
+    RenderConfig, RenderRequest, RequestKind, effective_scale,
 };
 use smallvec::smallvec;
 
@@ -28,24 +30,41 @@ const PDF_PT_TO_CSS_PX: f32 = 96.0 / 72.0;
 pub enum PdfReadingMode {
     #[default]
     Original,
+    BlackOnWhite,
+    WhiteOnBlack,
+    YellowOnBlack,
+    GreenOnBlack,
     Sepia,
-    Dark,
-    HighContrast,
 }
 
 impl PdfReadingMode {
+    pub const ALL: [Self; 6] = [
+        Self::Original,
+        Self::BlackOnWhite,
+        Self::WhiteOnBlack,
+        Self::YellowOnBlack,
+        Self::GreenOnBlack,
+        Self::Sepia,
+    ];
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Original => "Original",
+            Self::BlackOnWhite => "B/W",
+            Self::WhiteOnBlack => "W/B",
+            Self::YellowOnBlack => "Amber",
+            Self::GreenOnBlack => "Green",
             Self::Sepia => "Sepia",
-            Self::Dark => "Dark",
-            Self::HighContrast => "Contrast",
         }
     }
 
     pub fn to_reading_colors(self) -> ReadingColors {
         match self {
             Self::Original => ReadingColors::default(),
+            Self::BlackOnWhite => ReadingColors::BLACK_ON_WHITE,
+            Self::WhiteOnBlack => ReadingColors::WHITE_ON_BLACK,
+            Self::YellowOnBlack => ReadingColors::YELLOW_ON_BLACK,
+            Self::GreenOnBlack => ReadingColors::GREEN_ON_BLACK,
             Self::Sepia => ReadingColors {
                 params: Some(ReadingParams {
                     text: [0x3b, 0x2f, 0x1e],
@@ -54,24 +73,17 @@ impl PdfReadingMode {
                     line_art: true,
                 }),
             },
-            Self::Dark => ReadingColors {
-                params: Some(ReadingParams {
-                    text: [0xe4, 0xe4, 0xe7],
-                    background: [0x14, 0x15, 0x19],
-                    only_black: false,
-                    line_art: true,
-                }),
-            },
-            Self::HighContrast => ReadingColors::WHITE_ON_BLACK,
         }
     }
 
     pub fn canvas_backdrop(self) -> gpui::Hsla {
         match self {
             Self::Original => gpui::hsla(0.62, 0.08, 0.09, 1.0),
+            Self::BlackOnWhite => gpui::hsla(0.60, 0.04, 0.14, 1.0),
+            Self::WhiteOnBlack => gpui::hsla(0.0, 0.0, 0.03, 1.0),
+            Self::YellowOnBlack => gpui::hsla(0.12, 0.18, 0.05, 1.0),
+            Self::GreenOnBlack => gpui::hsla(0.36, 0.18, 0.05, 1.0),
             Self::Sepia => gpui::hsla(0.11, 0.22, 0.14, 1.0),
-            Self::Dark => gpui::hsla(0.64, 0.10, 0.06, 1.0),
-            Self::HighContrast => gpui::hsla(0.0, 0.0, 0.02, 1.0),
         }
     }
 }
@@ -93,7 +105,7 @@ struct PageCacheKey {
 struct PdfRenderCache {
     renderer: Option<PageRenderer>,
     pages: HashMap<PageCacheKey, (u64, Arc<RenderImage>)>,
-    thumbs: HashMap<(usize, PdfReadingMode), Arc<RenderImage>>,
+    thumbs: HashMap<(usize, PdfReadingMode, u32), Arc<RenderImage>>,
     text: HashMap<usize, Arc<PageText>>,
     seq: u64,
 }
@@ -122,11 +134,14 @@ pub struct PdfViewerState {
     pub rotation_deg: u16,
     pub reading_mode: PdfReadingMode,
     pub sidebar_tab: Option<PdfSidebarTab>,
+    pub expanded_outline: HashSet<Vec<usize>>,
     pub find_open: bool,
     pub find_query: String,
     /// `(page_index, hit_count_on_page)`
     pub find_matches: Vec<(usize, usize)>,
     pub find_cursor: usize,
+    pub canvas_scroll: ScrollHandle,
+    pub sidebar_scroll: ScrollHandle,
     cache: Mutex<PdfRenderCache>,
 }
 
@@ -144,10 +159,13 @@ impl Default for PdfViewerState {
             rotation_deg: 0,
             reading_mode: PdfReadingMode::Original,
             sidebar_tab: None,
+            expanded_outline: HashSet::new(),
             find_open: false,
             find_query: String::new(),
             find_matches: Vec::new(),
             find_cursor: 0,
+            canvas_scroll: ScrollHandle::new(),
+            sidebar_scroll: ScrollHandle::new(),
             cache: Mutex::new(PdfRenderCache::default()),
         }
     }
@@ -166,9 +184,11 @@ impl PdfViewerState {
         self.error = None;
         self.current_page = 0;
         self.rotation_deg = 0;
+        self.expanded_outline.clear();
         self.find_query.clear();
         self.find_matches.clear();
         self.find_cursor = 0;
+        self.reset_canvas_scroll();
         self.open_document(None);
     }
 
@@ -193,6 +213,8 @@ impl PdfViewerState {
                     .unwrap_or(0)
                     .min(info.pages.len().saturating_sub(1));
                 let has_outline = !info.outline.is_empty();
+                self.expanded_outline.clear();
+                seed_expanded_outline(&info.outline, &mut Vec::new(), &mut self.expanded_outline);
                 self.doc_info = Some(info);
                 self.password = password;
                 self.needs_password = false;
@@ -204,6 +226,7 @@ impl PdfViewerState {
                 } else {
                     None
                 };
+                self.reset_canvas_scroll();
                 self.rebuild_renderer();
             }
             Err(OpenError::NeedsPassword) => {
@@ -245,17 +268,36 @@ impl PdfViewerState {
         self.doc_info.as_ref().map(|d| d.pages.len()).unwrap_or(0)
     }
 
+    pub fn reset_canvas_scroll(&self) {
+        self.canvas_scroll.set_offset(point(px(0.0), px(0.0)));
+    }
+
+    /// Scroll the PDF page canvas vertically by `dy_px` (> 0 scrolls down, < 0 scrolls up).
+    pub fn scroll_canvas_by(&self, dy_px: f32) {
+        let cur = self.canvas_scroll.offset();
+        let max = self.canvas_scroll.max_offset();
+        let min_y: f32 = (-max.y).into();
+        let cur_y: f32 = cur.y.into();
+        let next_y = (cur_y - dy_px).clamp(min_y.min(0.0), 0.0);
+        self.canvas_scroll.set_offset(point(cur.x, px(next_y)));
+    }
+
     pub fn go_to_page(&mut self, page: usize) {
         let count = self.page_count();
         if count == 0 {
             return;
         }
-        self.current_page = page.min(count - 1);
+        let target = page.min(count - 1);
+        if target != self.current_page {
+            self.current_page = target;
+            self.reset_canvas_scroll();
+        }
     }
 
     pub fn prev_page(&mut self) {
         if self.current_page > 0 {
             self.current_page -= 1;
+            self.reset_canvas_scroll();
         }
     }
 
@@ -263,15 +305,16 @@ impl PdfViewerState {
         let count = self.page_count();
         if self.current_page + 1 < count {
             self.current_page += 1;
+            self.reset_canvas_scroll();
         }
     }
 
     pub fn zoom_in(&mut self) {
-        self.zoom = (self.zoom + 0.20).min(3.0);
+        self.zoom = (self.zoom + 0.15).min(3.0);
     }
 
     pub fn zoom_out(&mut self) {
-        self.zoom = (self.zoom - 0.20).max(0.5);
+        self.zoom = (self.zoom - 0.15).max(0.45);
     }
 
     pub fn reset_zoom(&mut self) {
@@ -290,7 +333,13 @@ impl PdfViewerState {
                 page.width
             };
             let css_w = (base_w * PDF_PT_TO_CSS_PX).max(100.0);
-            self.zoom = (820.0 / css_w).clamp(0.5, 2.5);
+            let viewport_w: f32 = self.canvas_scroll.bounds().size.width.into();
+            let target_w = if viewport_w > 200.0 {
+                (viewport_w - 72.0).max(320.0)
+            } else {
+                820.0
+            };
+            self.zoom = (target_w / css_w).clamp(0.45, 3.0);
         } else {
             self.zoom = 1.15;
         }
@@ -298,6 +347,10 @@ impl PdfViewerState {
 
     pub fn rotate_cw(&mut self) {
         self.rotation_deg = (self.rotation_deg + 90) % 360;
+    }
+
+    pub fn rotate_ccw(&mut self) {
+        self.rotation_deg = (self.rotation_deg + 270) % 360;
     }
 
     pub fn set_reading_mode(&mut self, mode: PdfReadingMode) {
@@ -314,6 +367,41 @@ impl PdfViewerState {
         } else {
             self.sidebar_tab = Some(tab);
         }
+    }
+
+    pub fn toggle_default_sidebar(&mut self) {
+        if self.sidebar_tab.is_some() {
+            self.sidebar_tab = None;
+        } else {
+            let has_outline = self
+                .doc_info
+                .as_ref()
+                .map(|d| !d.outline.is_empty())
+                .unwrap_or(false);
+            self.sidebar_tab = Some(if has_outline {
+                PdfSidebarTab::Outline
+            } else {
+                PdfSidebarTab::Thumbnails
+            });
+        }
+    }
+
+    pub fn toggle_outline_node(&mut self, path: Vec<usize>) {
+        if !self.expanded_outline.remove(&path) {
+            self.expanded_outline.insert(path);
+        }
+    }
+
+    pub fn expand_all_outline(&mut self) {
+        let Some(ref info) = self.doc_info else {
+            return;
+        };
+        self.expanded_outline.clear();
+        collect_all_branch_paths(&info.outline, &mut Vec::new(), &mut self.expanded_outline);
+    }
+
+    pub fn collapse_all_outline(&mut self) {
+        self.expanded_outline.clear();
     }
 
     pub fn toggle_find(&mut self) {
@@ -366,6 +454,7 @@ impl PdfViewerState {
 
         if let Some(&(first_page, _)) = self.find_matches.first() {
             self.current_page = first_page;
+            self.reset_canvas_scroll();
         }
     }
 
@@ -378,6 +467,7 @@ impl PdfViewerState {
         self.find_cursor = next;
         if let Some(&(page_idx, _)) = self.find_matches.get(next) {
             self.current_page = page_idx;
+            self.reset_canvas_scroll();
         }
     }
 
@@ -393,8 +483,18 @@ impl PdfViewerState {
             .unwrap_or(0)
     }
 
-    fn render_page_image(&self, page: usize) -> Option<Arc<RenderImage>> {
-        let render_scale = (self.zoom * PDF_PT_TO_CSS_PX * 1.25).clamp(0.75, 3.5);
+    fn render_page_image(&self, page: usize, scale_factor: f32) -> Option<Arc<RenderImage>> {
+        let (pw, ph) = self
+            .doc_info
+            .as_ref()
+            .and_then(|d| d.pages.get(page))
+            .map(|p| (p.width, p.height))
+            .unwrap_or((612.0, 792.0));
+
+        // Supersample at full HiDPI device pixel ratio (minimum 1.5x for crisp text),
+        // bounded safely by pdfcraft_render's built-in effective_scale cap.
+        let desired_scale = self.zoom * PDF_PT_TO_CSS_PX * scale_factor.max(1.5);
+        let render_scale = effective_scale(pw, ph, desired_scale).max(0.75);
         let key = PageCacheKey {
             page,
             scale_q100: (render_scale * 100.0).round() as u32,
@@ -446,8 +546,10 @@ impl PdfViewerState {
         Some(img_arc)
     }
 
-    fn render_thumb_image(&self, page: usize) -> Option<Arc<RenderImage>> {
-        let key = (page, self.reading_mode);
+    fn render_thumb_image(&self, page: usize, scale_factor: f32) -> Option<Arc<RenderImage>> {
+        let thumb_scale = (0.30 * scale_factor.max(1.25)).clamp(0.35, 0.85);
+        let scale_q100 = (thumb_scale * 100.0).round() as u32;
+        let key = (page, self.reading_mode, scale_q100);
         let mut guard = self.cache.lock().ok()?;
         if let Some(cached) = guard.thumbs.get(&key) {
             return Some(cached.clone());
@@ -458,7 +560,7 @@ impl PdfViewerState {
                 page,
                 kind: RequestKind::Pixels,
                 tile: None,
-                scale: 0.28,
+                scale: thumb_scale,
                 tag: 0,
                 preview: true,
             })
@@ -497,15 +599,88 @@ fn rgba_to_render_image(
     )])))
 }
 
+struct OutlineRow {
+    path: Vec<usize>,
+    depth: usize,
+    title: String,
+    page: Option<usize>,
+    has_children: bool,
+    is_expanded: bool,
+    bold: bool,
+    italic: bool,
+}
+
+fn seed_expanded_outline(
+    items: &[OutlineItem],
+    prefix: &mut Vec<usize>,
+    expanded: &mut HashSet<Vec<usize>>,
+) {
+    for (idx, item) in items.iter().enumerate() {
+        if !item.children.is_empty() {
+            prefix.push(idx);
+            if item.open {
+                expanded.insert(prefix.clone());
+            }
+            seed_expanded_outline(&item.children, prefix, expanded);
+            prefix.pop();
+        }
+    }
+}
+
+fn collect_all_branch_paths(
+    items: &[OutlineItem],
+    prefix: &mut Vec<usize>,
+    expanded: &mut HashSet<Vec<usize>>,
+) {
+    for (idx, item) in items.iter().enumerate() {
+        if !item.children.is_empty() {
+            prefix.push(idx);
+            expanded.insert(prefix.clone());
+            collect_all_branch_paths(&item.children, prefix, expanded);
+            prefix.pop();
+        }
+    }
+}
+
+fn flatten_visible_outline(
+    items: &[OutlineItem],
+    depth: usize,
+    prefix: &mut Vec<usize>,
+    expanded: &HashSet<Vec<usize>>,
+    out: &mut Vec<OutlineRow>,
+) {
+    for (idx, item) in items.iter().enumerate() {
+        prefix.push(idx);
+        let has_children = !item.children.is_empty();
+        let is_expanded = has_children && expanded.contains(prefix.as_slice());
+        out.push(OutlineRow {
+            path: prefix.clone(),
+            depth,
+            title: item.title.clone(),
+            page: item.page,
+            has_children,
+            is_expanded,
+            bold: item.bold,
+            italic: item.italic,
+        });
+        if is_expanded && depth < 8 {
+            flatten_visible_outline(&item.children, depth + 1, prefix, expanded, out);
+        }
+        prefix.pop();
+    }
+}
+
 pub fn render_pdf_viewer(
     app: &TeldriveApp,
     find_input: &Entity<InputState>,
     password_input: &Entity<InputState>,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut Context<TeldriveApp>,
 ) -> AnyElement {
     let c = cx.hero_theme().colors;
     let entity = cx.entity().clone();
+    let preview_focus = app.preview_focus_handle.clone();
+    let scale_factor = window.scale_factor().max(1.0);
     let Some(ref preview) = app.preview else {
         return div().into_any_element();
     };
@@ -590,12 +765,16 @@ pub fn render_pdf_viewer(
                                     .with_size(HeroSize::Sm)
                                     .on_click({
                                         let entity = entity.clone();
-                                        move |_, _, cx| {
+                                        let preview_focus = preview_focus.clone();
+                                        move |_, window, cx| {
                                             let pwd =
                                                 pass_input_for_btn.read(cx).value().to_string();
                                             entity.update(cx, |this, cx| {
                                                 if let Some(ref mut p) = this.preview {
                                                     p.pdf.unlock_with_password(pwd);
+                                                    if !p.pdf.needs_password {
+                                                        window.focus(&preview_focus, cx);
+                                                    }
                                                     cx.notify();
                                                 }
                                             });
@@ -918,54 +1097,45 @@ pub fn render_pdf_viewer(
                     },
                 )),
         )
-        // Right: Reading color themes + Find toggle
+        // Right: Built-in pdfcraft-render color modes + Find toggle
         .child(
             div()
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(4.0))
-                .children(
-                    [
-                        PdfReadingMode::Original,
-                        PdfReadingMode::Sepia,
-                        PdfReadingMode::Dark,
-                        PdfReadingMode::HighContrast,
-                    ]
-                    .into_iter()
-                    .map(|mode| {
-                        let active = reading_mode == mode;
-                        let entity = entity.clone();
-                        div()
-                            .id(("pdf-mode", mode as usize))
-                            .px(px(8.0))
-                            .py(px(4.0))
-                            .rounded(px(8.0))
-                            .cursor_pointer()
-                            .bg(if active {
-                                active_bg
-                            } else {
-                                gpui::hsla(0.0, 0.0, 0.0, 0.0)
-                            })
-                            .hover(move |s| s.bg(if active { active_bg } else { hover_bg }))
-                            .text_size(px(11.5))
-                            .font_weight(if active {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .text_color(if active { c.accent } else { muted })
-                            .on_click(move |_, _, cx| {
-                                entity.update(cx, |this, cx| {
-                                    if let Some(ref mut p) = this.preview {
-                                        p.pdf.set_reading_mode(mode);
-                                        cx.notify();
-                                    }
-                                });
-                            })
-                            .child(mode.label())
-                    }),
-                )
+                .gap(px(3.0))
+                .children(PdfReadingMode::ALL.into_iter().map(|mode| {
+                    let active = reading_mode == mode;
+                    let entity = entity.clone();
+                    div()
+                        .id(("pdf-mode", mode as usize))
+                        .px(px(7.0))
+                        .py(px(4.0))
+                        .rounded(px(7.0))
+                        .cursor_pointer()
+                        .bg(if active {
+                            active_bg
+                        } else {
+                            gpui::hsla(0.0, 0.0, 0.0, 0.0)
+                        })
+                        .hover(move |s| s.bg(if active { active_bg } else { hover_bg }))
+                        .text_size(px(11.5))
+                        .font_weight(if active {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(if active { c.accent } else { muted })
+                        .on_click(move |_, _, cx| {
+                            entity.update(cx, |this, cx| {
+                                if let Some(ref mut p) = this.preview {
+                                    p.pdf.set_reading_mode(mode);
+                                    cx.notify();
+                                }
+                            });
+                        })
+                        .child(mode.label())
+                }))
                 .child(div().w(px(1.0)).h(px(18.0)).mx(px(4.0)).bg(bar_border))
                 .child(pdf_tool_btn(
                     "pdf-find-toggle",
@@ -977,10 +1147,17 @@ pub fn render_pdf_viewer(
                     active_bg,
                     {
                         let entity = entity.clone();
-                        move |_, _, cx| {
+                        let find_input = find_input.clone();
+                        move |_, window, cx| {
                             entity.update(cx, |this, cx| {
                                 if let Some(ref mut p) = this.preview {
                                     p.pdf.toggle_find();
+                                    if p.pdf.find_open {
+                                        let fh = find_input.read(cx).focus_handle(cx);
+                                        window.focus(&fh, cx);
+                                    } else {
+                                        window.focus(&this.preview_focus_handle, cx);
+                                    }
                                     cx.notify();
                                 }
                             });
@@ -1068,25 +1245,24 @@ pub fn render_pdf_viewer(
             ))
     });
 
-    // 5. Optional Left Sidebar (Outline or Thumbnails)
+    // 5. Optional Left Sidebar (Collapsible Outline or HiDPI Thumbnails) with Visible Scrollbar
     let sidebar = sidebar_tab.map(|tab| {
-        let mut panel = div()
-            .id("pdf-sidebar")
-            .w(px(252.0))
-            .h_full()
-            .bg(gpui::hsla(0.0, 0.0, 0.07, 0.95))
-            .border_r_1()
-            .border_color(bar_border)
+        let mut list = div()
+            .id("pdf-sidebar-scroll")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&pdf.sidebar_scroll)
+            .p(px(10.0))
+            .pr(px(14.0))
             .flex()
             .flex_col()
-            .overflow_y_scroll()
-            .p(px(10.0))
-            .gap(px(4.0));
+            .gap(px(3.0));
 
-        match tab {
+        let header_el = match tab {
             PdfSidebarTab::Outline => {
+                let has_nested = info.outline.iter().any(|i| !i.children.is_empty());
                 if info.outline.is_empty() {
-                    panel = panel.child(
+                    list = list.child(
                         div()
                             .p(px(14.0))
                             .text_size(px(12.5))
@@ -1095,17 +1271,31 @@ pub fn render_pdf_viewer(
                     );
                 } else {
                     let mut rows = Vec::new();
-                    flatten_outline(&info.outline, 0, &mut rows);
-                    for (idx, (depth, title, target_page)) in rows.into_iter().enumerate() {
-                        let is_active = target_page == Some(current_page);
-                        let entity = entity.clone();
-                        panel = panel.child(
+                    flatten_visible_outline(
+                        &info.outline,
+                        0,
+                        &mut Vec::new(),
+                        &pdf.expanded_outline,
+                        &mut rows,
+                    );
+                    for (idx, row) in rows.into_iter().enumerate() {
+                        let is_active = row.page == Some(current_page);
+                        let target_page = row.page;
+                        let path_for_toggle = row.path.clone();
+                        let path_for_row = row.path;
+                        let has_children = row.has_children;
+                        let is_expanded = row.is_expanded;
+                        let entity_row = entity.clone();
+                        let entity_chevron = entity.clone();
+                        let focus_row = preview_focus.clone();
+
+                        list = list.child(
                             div()
                                 .id(("pdf-outline-item", idx))
-                                .pl(px(10.0 + (depth.min(5) as f32) * 14.0))
+                                .pl(px(6.0 + (row.depth.min(6) as f32) * 14.0))
                                 .pr(px(8.0))
-                                .py(px(6.0))
-                                .rounded(px(8.0))
+                                .py(px(5.0))
+                                .rounded(px(7.0))
                                 .cursor_pointer()
                                 .bg(if is_active {
                                     active_bg
@@ -1118,17 +1308,56 @@ pub fn render_pdf_viewer(
                                 .flex()
                                 .flex_row()
                                 .items_center()
-                                .justify_between()
-                                .gap(px(6.0))
-                                .on_click(move |_, _, cx| {
-                                    if let Some(p_idx) = target_page {
-                                        entity.update(cx, |this, cx| {
-                                            if let Some(ref mut p) = this.preview {
+                                .gap(px(4.0))
+                                .on_click(move |_, window, cx| {
+                                    entity_row.update(cx, |this, cx| {
+                                        if let Some(ref mut p) = this.preview {
+                                            if let Some(p_idx) = target_page {
                                                 p.pdf.go_to_page(p_idx);
-                                                cx.notify();
+                                            } else if has_children {
+                                                p.pdf.toggle_outline_node(path_for_row.clone());
                                             }
-                                        });
-                                    }
+                                            window.focus(&focus_row, cx);
+                                            cx.notify();
+                                        }
+                                    });
+                                })
+                                .child(if has_children {
+                                    div()
+                                        .id(("pdf-outline-toggle", idx))
+                                        .size(px(20.0))
+                                        .flex_shrink_0()
+                                        .rounded(px(5.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .hover(move |s| s.bg(hover_bg))
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .on_click(move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            entity_chevron.update(cx, |this, cx| {
+                                                if let Some(ref mut p) = this.preview {
+                                                    p.pdf.toggle_outline_node(
+                                                        path_for_toggle.clone(),
+                                                    );
+                                                    cx.notify();
+                                                }
+                                            });
+                                        })
+                                        .child(icon_svg(
+                                            if is_expanded {
+                                                icons::CHEVRON_DOWN
+                                            } else {
+                                                icons::CHEVRON_RIGHT
+                                            },
+                                            11.0,
+                                            muted,
+                                        ))
+                                        .into_any_element()
+                                } else {
+                                    div().w(px(20.0)).h(px(20.0)).flex_shrink_0().into_any_element()
                                 })
                                 .child(
                                     div()
@@ -1136,12 +1365,19 @@ pub fn render_pdf_viewer(
                                         .min_w_0()
                                         .truncate()
                                         .text_size(px(12.5))
+                                        .font_weight(if row.bold || is_active {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::NORMAL
+                                        })
+                                        .when(row.italic, |d| d.italic())
                                         .text_color(if is_active { c.accent } else { fg })
-                                        .child(title),
+                                        .child(row.title),
                                 )
                                 .when_some(target_page, |d, p_idx| {
                                     d.child(
                                         div()
+                                            .flex_shrink_0()
                                             .text_size(px(11.0))
                                             .text_color(muted)
                                             .child(format!("{}", p_idx + 1)),
@@ -1150,22 +1386,94 @@ pub fn render_pdf_viewer(
                         );
                     }
                 }
+
+                div()
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .border_b_1()
+                    .border_color(bar_border)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(muted)
+                            .child("Contents"),
+                    )
+                    .when(has_nested, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .id("pdf-outline-expand-all")
+                                        .px(px(6.0))
+                                        .py(px(2.0))
+                                        .rounded(px(5.0))
+                                        .cursor_pointer()
+                                        .hover(move |s| s.bg(hover_bg))
+                                        .text_size(px(11.0))
+                                        .text_color(muted)
+                                        .on_click({
+                                            let entity = entity.clone();
+                                            move |_, _, cx| {
+                                                entity.update(cx, |this, cx| {
+                                                    if let Some(ref mut p) = this.preview {
+                                                        p.pdf.expand_all_outline();
+                                                        cx.notify();
+                                                    }
+                                                });
+                                            }
+                                        })
+                                        .child("Expand"),
+                                )
+                                .child(
+                                    div()
+                                        .id("pdf-outline-collapse-all")
+                                        .px(px(6.0))
+                                        .py(px(2.0))
+                                        .rounded(px(5.0))
+                                        .cursor_pointer()
+                                        .hover(move |s| s.bg(hover_bg))
+                                        .text_size(px(11.0))
+                                        .text_color(muted)
+                                        .on_click({
+                                            let entity = entity.clone();
+                                            move |_, _, cx| {
+                                                entity.update(cx, |this, cx| {
+                                                    if let Some(ref mut p) = this.preview {
+                                                        p.pdf.collapse_all_outline();
+                                                        cx.notify();
+                                                    }
+                                                });
+                                            }
+                                        })
+                                        .child("Collapse"),
+                                ),
+                        )
+                    })
             }
             PdfSidebarTab::Thumbnails => {
-                // Render a responsive window of up to 24 thumbnails centered around current_page
                 let window_start = current_page.saturating_sub(8);
                 let window_end = (window_start + 24).min(page_count);
                 for page_idx in window_start..window_end {
                     let is_active = page_idx == current_page;
-                    let thumb = pdf.render_thumb_image(page_idx);
+                    let thumb = pdf.render_thumb_image(page_idx, scale_factor);
                     let label = info
                         .pages
                         .get(page_idx)
                         .map(|p| p.label.clone())
                         .unwrap_or_else(|| format!("{}", page_idx + 1));
                     let entity = entity.clone();
+                    let focus_thumb = preview_focus.clone();
 
-                    panel = panel.child(
+                    list = list.child(
                         div()
                             .id(("pdf-thumb", page_idx))
                             .p(px(8.0))
@@ -1183,10 +1491,11 @@ pub fn render_pdf_viewer(
                             .flex_col()
                             .items_center()
                             .gap(px(6.0))
-                            .on_click(move |_, _, cx| {
+                            .on_click(move |_, window, cx| {
                                 entity.update(cx, |this, cx| {
                                     if let Some(ref mut p) = this.preview {
                                         p.pdf.go_to_page(page_idx);
+                                        window.focus(&focus_thumb, cx);
                                         cx.notify();
                                     }
                                 });
@@ -1224,14 +1533,42 @@ pub fn render_pdf_viewer(
                             ),
                     );
                 }
-            }
-        }
 
-        panel
+                div()
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .border_b_1()
+                    .border_color(bar_border)
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(muted)
+                    .child(format!("Pages ({page_count})"))
+            }
+        };
+
+        div()
+            .w(px(268.0))
+            .h_full()
+            .flex_shrink_0()
+            .bg(gpui::hsla(0.0, 0.0, 0.07, 0.96))
+            .border_r_1()
+            .border_color(bar_border)
+            .flex()
+            .flex_col()
+            .child(header_el)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(list)
+                    .child(Scrollbar::vertical(&pdf.sidebar_scroll).mode(ScrollbarMode::Always)),
+            )
     });
 
-    // 6. Main Page Viewport
-    let page_image = pdf.render_page_image(current_page);
+    // 6. Main Page Viewport (Crisp HiDPI + Visible Dual Scrollbars + Ctrl+Wheel Zoom)
+    let page_image = pdf.render_page_image(current_page, scale_factor);
     let (disp_w, disp_h) = info
         .pages
         .get(current_page)
@@ -1249,41 +1586,82 @@ pub fn render_pdf_viewer(
         .unwrap_or((720.0, 960.0));
 
     let page_canvas = div()
-        .id("pdf-page-canvas")
+        .relative()
         .flex_1()
         .min_w_0()
         .h_full()
-        .overflow_scroll()
         .bg(reading_mode.canvas_backdrop())
-        .p(px(28.0))
-        .flex()
-        .flex_col()
-        .items_center()
         .child(
             div()
-                .rounded(px(6.0))
-                .overflow_hidden()
-                .shadow_lg()
-                .border_1()
-                .border_color(gpui::hsla(0.0, 0.0, 1.0, 0.12))
-                .child(match page_image {
-                    Some(render_img) => img(render_img)
-                        .w(px(disp_w))
-                        .h(px(disp_h))
-                        .object_fit(gpui::ObjectFit::Contain)
-                        .into_any_element(),
-                    None => div()
-                        .w(px(disp_w))
-                        .h(px(disp_h))
-                        .bg(c.surface)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(px(13.0))
-                        .text_color(c.muted)
-                        .child("Rendering page…")
-                        .into_any_element(),
-                }),
+                .id("pdf-page-canvas")
+                .size_full()
+                .overflow_scroll()
+                .track_scroll(&pdf.canvas_scroll)
+                .p(px(28.0))
+                .flex()
+                .flex_col()
+                .items_center()
+                .on_mouse_down(MouseButton::Left, {
+                    let preview_focus = preview_focus.clone();
+                    move |_, window, cx| {
+                        window.focus(&preview_focus, cx);
+                    }
+                })
+                .on_scroll({
+                    let entity = entity.clone();
+                    move |event: &ScrollEvent, _, cx| {
+                        if event.modifiers.control || event.modifiers.platform {
+                            let dy: f32 = match event.delta {
+                                ScrollDelta::Lines(d) => d.y,
+                                ScrollDelta::Pixels(d) => d.y.into(),
+                            };
+                            if dy != 0.0 {
+                                entity.update(cx, |this, cx| {
+                                    if let Some(ref mut p) = this.preview {
+                                        if dy > 0.0 {
+                                            p.pdf.zoom_in();
+                                        } else {
+                                            p.pdf.zoom_out();
+                                        }
+                                        cx.notify();
+                                    }
+                                });
+                                cx.stop_propagation();
+                            }
+                        }
+                    }
+                })
+                .child(
+                    div()
+                        .rounded(px(6.0))
+                        .overflow_hidden()
+                        .shadow_lg()
+                        .border_1()
+                        .border_color(gpui::hsla(0.0, 0.0, 1.0, 0.12))
+                        .child(match page_image {
+                            Some(render_img) => img(render_img)
+                                .w(px(disp_w))
+                                .h(px(disp_h))
+                                .object_fit(gpui::ObjectFit::Contain)
+                                .into_any_element(),
+                            None => div()
+                                .w(px(disp_w))
+                                .h(px(disp_h))
+                                .bg(c.surface)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(13.0))
+                                .text_color(c.muted)
+                                .child("Rendering page…")
+                                .into_any_element(),
+                        }),
+                ),
+        )
+        .child(
+            Scrollbar::new(&pdf.canvas_scroll)
+                .axis(ScrollbarAxis::Both)
+                .mode(ScrollbarMode::Always),
         );
 
     div()
@@ -1305,19 +1683,6 @@ pub fn render_pdf_viewer(
                 .child(page_canvas),
         )
         .into_any_element()
-}
-
-fn flatten_outline(
-    items: &[OutlineItem],
-    depth: usize,
-    out: &mut Vec<(usize, String, Option<usize>)>,
-) {
-    for item in items {
-        out.push((depth, item.title.clone(), item.page));
-        if !item.children.is_empty() && depth < 6 {
-            flatten_outline(&item.children, depth + 1, out);
-        }
-    }
 }
 
 #[allow(clippy::too_many_arguments)]

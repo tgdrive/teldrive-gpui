@@ -3,9 +3,10 @@
 
 use gpui::{
     AnyElement, ClipboardItem, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement, SharedString, StatefulInteractiveElement as _, Styled, Window, div,
+    ParentElement, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Window, div,
     prelude::FluentBuilder as _, px,
 };
+use gpui_base::{Scrollbar, ScrollbarAxis, ScrollbarMode};
 use heroui_components::{ActiveHeroTheme as _, Button, HeroSize, Input, InputState, Sizable as _};
 
 use crate::TeldriveApp;
@@ -25,6 +26,7 @@ pub struct CodeViewerState {
     pub find_query: String,
     pub find_matches: Vec<usize>,
     pub find_cursor: usize,
+    pub scroll_handle: ScrollHandle,
 }
 
 impl CodeViewerState {
@@ -366,11 +368,11 @@ pub fn render_code_viewer(
 
     let mut body = div()
         .id("code-viewer-scroll")
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .overflow_y_scroll()
+        .size_full()
+        .overflow_scroll()
+        .track_scroll(&st.scroll_handle)
         .p(px(14.0))
+        .pr(px(18.0))
         .flex()
         .flex_col()
         .gap(px(1.0));
@@ -452,7 +454,19 @@ pub fn render_code_viewer(
                 .flex()
                 .flex_col()
                 .child(toolbar)
-                .child(body),
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(body)
+                        .child(
+                            Scrollbar::new(&st.scroll_handle)
+                                .axis(ScrollbarAxis::Both)
+                                .mode(ScrollbarMode::Always),
+                        ),
+                ),
         )
         .into_any_element()
 }

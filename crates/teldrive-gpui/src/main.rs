@@ -19,10 +19,11 @@ use std::str::FromStr;
 use gpui::{
     App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable as _,
     FontWeight, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, MouseButton,
-    ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled, TaskExt as _,
-    TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div,
+    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled,
+    TaskExt as _, TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div,
     prelude::FluentBuilder as _, px, size,
 };
+use gpui_base::{Scrollbar, ScrollbarMode};
 use gpui_tanstack::{QueryClient, RouteTransition, Router};
 use heroui_components::{
     ActiveHeroTheme as _, Avatar, Button, Checkbox, HeroSize, Input, InputState, Kbd, Label, Modal,
@@ -183,6 +184,11 @@ pub struct TeldriveApp {
     pub preview_find_input: Entity<InputState>,
     pub pdf_password_input: Entity<InputState>,
     pub pdf_page_input: Entity<InputState>,
+    pub preview_focus_handle: FocusHandle,
+    pub main_outlet_scroll: ScrollHandle,
+    pub files_scroll: ScrollHandle,
+    pub search_scroll: ScrollHandle,
+    pub shared_scroll: ScrollHandle,
 }
 
 impl TeldriveApp {
@@ -440,6 +446,11 @@ impl TeldriveApp {
             preview_find_input,
             pdf_password_input,
             pdf_page_input,
+            preview_focus_handle: cx.focus_handle(),
+            main_outlet_scroll: ScrollHandle::new(),
+            files_scroll: ScrollHandle::new(),
+            search_scroll: ScrollHandle::new(),
+            shared_scroll: ScrollHandle::new(),
         };
         if !start_demo && initial_route == TeldriveRoute::Login && app.api.has_session_cookies() {
             app.restore_persisted_session(cx);
@@ -1864,30 +1875,53 @@ impl Render for TeldriveApp {
                 | TeldriveRoute::SharedWithMe(_)
         );
 
-        let main_outlet = div()
-            .id("main-scroll-outlet")
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .when(is_full_height_route, |d| {
-                d.flex().flex_col().overflow_hidden()
-            })
-            .when(!is_full_height_route, |d| d.overflow_y_scroll())
-            .px(if is_desktop {
-                px(28.0)
-            } else if is_sm {
-                px(20.0)
-            } else {
-                px(12.0)
-            })
-            .py(if is_desktop {
-                px(24.0)
-            } else if is_sm {
-                px(20.0)
-            } else {
-                px(16.0)
-            })
-            .child(views::render_active_route(self, window, cx));
+        let outlet_px = if is_desktop {
+            px(28.0)
+        } else if is_sm {
+            px(20.0)
+        } else {
+            px(12.0)
+        };
+        let outlet_py = if is_desktop {
+            px(24.0)
+        } else if is_sm {
+            px(20.0)
+        } else {
+            px(16.0)
+        };
+
+        let main_outlet = if is_full_height_route {
+            div()
+                .id("main-scroll-outlet")
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .px(outlet_px)
+                .py(outlet_py)
+                .child(views::render_active_route(self, window, cx))
+                .into_any_element()
+        } else {
+            div()
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .child(
+                    div()
+                        .id("main-scroll-outlet")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.main_outlet_scroll)
+                        .px(outlet_px)
+                        .py(outlet_py)
+                        .child(views::render_active_route(self, window, cx)),
+                )
+                .child(Scrollbar::vertical(&self.main_outlet_scroll).mode(ScrollbarMode::Always))
+                .into_any_element()
+        };
 
         // Floating FileSelectionToolbar (bottom center) matching `file-selection-toolbar.tsx`
         let selection_toolbar = (!self.selected_ids.is_empty()).then(|| {
