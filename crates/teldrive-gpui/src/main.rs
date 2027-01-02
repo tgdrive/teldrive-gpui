@@ -327,9 +327,16 @@ impl TeldriveApp {
         .detach();
 
         let api = TeldriveApi::from_persisted_or_env();
+        let has_saved_session =
+            !start_demo && initial_route == TeldriveRoute::Login && api.has_session_cookies();
+        let boot_route = if has_saved_session {
+            TeldriveRoute::default()
+        } else {
+            initial_route.clone()
+        };
         let query_client = cx.new(|_| QueryClient::new());
         let router = cx.new(|_| {
-            let mut r = Router::new(initial_route.clone());
+            let mut r = Router::new(boot_route.clone());
             if !start_demo {
                 let qc_loader = query_client.clone();
                 let api_loader = api.clone();
@@ -496,10 +503,10 @@ impl TeldriveApp {
         )
         .detach();
 
-        if !start_demo && initial_route != TeldriveRoute::Login {
+        if !start_demo && boot_route != TeldriveRoute::Login {
             let api_boot = api.clone();
             query_client.update(cx, |qc, cx| {
-                queries::preload_route(&initial_route, qc, api_boot, cx);
+                queries::preload_route(&boot_route, qc, api_boot, cx);
             });
         }
 
@@ -675,7 +682,7 @@ impl TeldriveApp {
             window_state_save_task: None,
             refresh_spin_seq: 0,
         };
-        if !start_demo && initial_route == TeldriveRoute::Login && app.api.has_session_cookies() {
+        if has_saved_session {
             app.restore_persisted_session(cx);
         }
         app
@@ -750,7 +757,6 @@ impl TeldriveApp {
     pub fn restore_persisted_session(&mut self, cx: &mut Context<Self>) {
         let api = self.api.clone();
         let qc_entity = self.query_client.clone();
-        self.auth_checking = true;
         self.login_error = None;
         cx.spawn(async move |this, cx| {
             let result = gpui_tanstack::tokio_runtime()
@@ -776,14 +782,21 @@ impl TeldriveApp {
                         app.connection_status =
                             Some((true, format!("Connected as {who}").into()));
                         app.start_session_refresh_loop(cx);
-                        app.navigate(TeldriveRoute::default(), true, cx);
+                        if matches!(app.router.read(cx).current(), TeldriveRoute::Login) {
+                            app.router
+                                .update(cx, |r, cx| r.reset(TeldriveRoute::default(), cx));
+                        }
                     }
-                    _ => {
+                    Ok(Err(err)) if err.is_unauthorized() => {
                         app.api.clear_cookies();
                         app.connection_status = None;
+                        qc_entity.update(cx, |qc, cx| qc.clear(cx));
                         app.login_error =
                             Some("Saved session expired. Please sign in again.".into());
+                        app.router
+                            .update(cx, |r, cx| r.reset(TeldriveRoute::Login, cx));
                     }
+                    _ => {}
                 }
                 cx.notify();
             });
