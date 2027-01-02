@@ -1789,15 +1789,8 @@ fn toggle_queue_pause(
     } else {
         let api = app.api.clone();
         app.query_client.update(cx, |qc, cx| {
-            queries::mutate_toggle_queue_pause(qc, api, queue_name.clone(), pause, cx);
+            queries::mutate_toggle_queue_pause(qc, api, queue_name, pause, cx);
         });
-        app.set_toast(
-            format!(
-                "{} queue \"{queue_name}\"…",
-                if pause { "Pausing" } else { "Resuming" }
-            ),
-            cx,
-        );
     }
 }
 
@@ -1807,9 +1800,8 @@ fn retry_task(app: &mut TeldriveApp, job_id: String, cx: &mut Context<TeldriveAp
     } else {
         let api = app.api.clone();
         app.query_client.update(cx, |qc, cx| {
-            queries::mutate_retry_job(qc, api, job_id.clone(), cx);
+            queries::mutate_retry_job(qc, api, job_id, cx);
         });
-        app.set_toast(format!("Retrying task #{job_id}…"), cx);
     }
 }
 
@@ -1819,9 +1811,8 @@ fn cancel_task(app: &mut TeldriveApp, job_id: String, cx: &mut Context<TeldriveA
     } else {
         let api = app.api.clone();
         app.query_client.update(cx, |qc, cx| {
-            queries::mutate_cancel_job(qc, api, job_id.clone(), cx);
+            queries::mutate_cancel_job(qc, api, job_id, cx);
         });
-        app.set_toast(format!("Cancelling task #{job_id}…"), cx);
     }
 }
 
@@ -1848,9 +1839,8 @@ fn delete_task(
     } else {
         let api = app.api.clone();
         app.query_client.update(cx, |qc, cx| {
-            queries::mutate_delete_job(qc, api, job_id.clone(), cx);
+            queries::mutate_delete_job(qc, api, job_id, cx);
         });
-        app.set_toast(format!("Deleting task #{job_id}…"), cx);
     }
 }
 
@@ -1896,9 +1886,5 @@ pub(crate) fn purge_tasks_by_status(
         app.query_client.update(cx, |qc, cx| {
             queries::mutate_purge_jobs(qc, api, status, cx);
         });
-        app.set_toast(
-            format!("Cleaning {} tasks…", job_state_label(status).to_lowercase()),
-            cx,
-        );
     }
 }

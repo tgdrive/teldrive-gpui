@@ -1409,7 +1409,6 @@ fn render_bots(
                             this.query_client.update(cx, |qc, cx| {
                                 queries::mutate_provision_bots(qc, api, cx);
                             });
-                            this.set_toast("Provisioning bots across channels…", cx);
                         });
                     }
                 })
@@ -2769,12 +2768,6 @@ fn render_periodic_jobs(
                                                                 cx,
                                                             );
                                                         });
-                                                        this.set_toast(
-                                                            format!(
-                                                                "Triggered immediate run for {job_id}"
-                                                            ),
-                                                            cx,
-                                                        );
                                                     });
                                                 }
                                             },
@@ -2799,15 +2792,6 @@ fn render_periodic_jobs(
                                                                 cx,
                                                             );
                                                         });
-                                                        let verb = if paused {
-                                                            "Resuming"
-                                                        } else {
-                                                            "Pausing"
-                                                        };
-                                                        this.set_toast(
-                                                            format!("{verb} periodic job {job_id}…"),
-                                                            cx,
-                                                        );
                                                     });
                                                 }
                                             },
