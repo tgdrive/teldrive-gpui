@@ -1210,8 +1210,8 @@ mod tests {
     #[test]
     fn extracts_origin_from_base_url() {
         assert_eq!(
-            origin_from_base_url("https://teldrive.bhunter.tech/api"),
-            Some("https://teldrive.bhunter.tech".to_string())
+            origin_from_base_url("https://teldrive.example.com/api"),
+            Some("https://teldrive.example.com".to_string())
         );
         assert_eq!(
             origin_from_base_url("http://127.0.0.1:8080/api"),
@@ -1222,20 +1222,20 @@ mod tests {
     #[test]
     fn normalizes_base_url_with_api_prefix() {
         assert_eq!(
-            TeldriveApi::normalize_base_url("https://teldrive.bhunter.tech/"),
-            "https://teldrive.bhunter.tech/api"
+            TeldriveApi::normalize_base_url("https://teldrive.example.com/"),
+            "https://teldrive.example.com/api"
         );
         assert_eq!(
-            TeldriveApi::normalize_base_url("https://teldrive.bhunter.tech"),
-            "https://teldrive.bhunter.tech/api"
+            TeldriveApi::normalize_base_url("https://teldrive.example.com"),
+            "https://teldrive.example.com/api"
         );
         assert_eq!(
-            TeldriveApi::normalize_base_url("https://teldrive.bhunter.tech/api"),
-            "https://teldrive.bhunter.tech/api"
+            TeldriveApi::normalize_base_url("https://teldrive.example.com/api"),
+            "https://teldrive.example.com/api"
         );
         assert_eq!(
-            TeldriveApi::normalize_base_url("https://teldrive.bhunter.tech/api/"),
-            "https://teldrive.bhunter.tech/api"
+            TeldriveApi::normalize_base_url("https://teldrive.example.com/api/"),
+            "https://teldrive.example.com/api"
         );
     }
 
@@ -1260,8 +1260,8 @@ mod tests {
     #[test]
     fn persistent_cookie_jar_saves_and_reloads() {
         let tmp = std::env::temp_dir().join(format!("teldrive_test_{}.json", uuid::Uuid::new_v4()));
-        let jar = PersistentCookieJar::new("https://teldrive.bhunter.tech/api", Some(tmp.clone()));
-        let url = reqwest::Url::parse("https://teldrive.bhunter.tech/api/v1/auth/cookie/refresh")
+        let jar = PersistentCookieJar::new("https://teldrive.example.com/api", Some(tmp.clone()));
+        let url = reqwest::Url::parse("https://teldrive.example.com/api/v1/auth/cookie/refresh")
             .unwrap();
         let h1 = HeaderValue::from_static("teldrive_access=new_acc; Path=/; HttpOnly; Secure");
         let h2 = HeaderValue::from_static("teldrive_refresh=new_ref; Path=/; HttpOnly; Secure");
@@ -1270,7 +1270,7 @@ mod tests {
 
         let (reloaded, saved_url) =
             PersistentCookieJar::load_or_default("http://127.0.0.1:8080/api", Some(tmp.clone()));
-        assert_eq!(saved_url, "https://teldrive.bhunter.tech/api");
+        assert_eq!(saved_url, "https://teldrive.example.com/api");
         assert!(reloaded.has_cookie("teldrive_access"));
         assert!(reloaded.has_cookie("teldrive_refresh"));
         let header = reloaded.cookies(&url).expect("cookie header");
