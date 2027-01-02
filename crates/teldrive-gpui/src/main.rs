@@ -5601,7 +5601,11 @@ fn main() {
             theme::apply_teldrive_theme(start_dark, cx);
 
             cx.bind_keys([
-                KeyBinding::new("secondary-k", FocusSearch, None),
+                KeyBinding::new(
+                    if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" },
+                    FocusSearch,
+                    None,
+                ),
                 KeyBinding::new("alt-up", NavigateUp, None),
                 KeyBinding::new("escape", DismissOverlay, None),
             ]);
