@@ -23,10 +23,11 @@ use std::collections::{BTreeSet, HashMap};
 use std::str::FromStr;
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, DisplayId, Entity, FocusHandle, Focusable as _,
-    FontWeight, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent,
-    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled,
-    TaskExt as _, TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div, point,
+    Animation, AnimationExt as _, App, AppContext as _, Bounds, Context, DisplayId, Entity,
+    FocusHandle, Focusable as _, FontWeight, InteractiveElement as _, IntoElement, KeyBinding,
+    KeyDownEvent, ParentElement, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled, TaskExt as _, TitlebarOptions, Transformation,
+    Window, WindowBounds, WindowOptions, actions, div, ease_in_out, percentage, point,
     prelude::FluentBuilder as _, px, size,
 };
 #[cfg(target_os = "macos")]
@@ -283,6 +284,7 @@ pub struct TeldriveApp {
     pub pj_error: Option<String>,
     pub saved_window_state: Option<prefs::SavedWindowState>,
     window_state_save_task: Option<gpui::Task<()>>,
+    pub refresh_spin_seq: u64,
 }
 
 impl TeldriveApp {
@@ -671,6 +673,7 @@ impl TeldriveApp {
             pj_error: None,
             saved_window_state: saved_prefs.window_state,
             window_state_save_task: None,
+            refresh_spin_seq: 0,
         };
         if !start_demo && initial_route == TeldriveRoute::Login && app.api.has_session_cookies() {
             app.restore_persisted_session(cx);
@@ -1689,6 +1692,7 @@ impl TeldriveApp {
     }
 
     pub fn refresh_current_route(&mut self, cx: &mut Context<Self>) {
+        self.refresh_spin_seq = self.refresh_spin_seq.wrapping_add(1).max(1);
         if self.demo_mode {
             cx.notify();
             return;
@@ -2369,7 +2373,7 @@ impl Render for TeldriveApp {
                         if !is_desktop {
                             icons::BARS
                         } else {
-                            icons::LAYOUT_SIDE_CONTENT_LEFT
+                            icons::PANEL_LEFT
                         },
                         16.0,
                         c.muted,
@@ -2404,7 +2408,7 @@ impl Render for TeldriveApp {
                             })
                             .child(icon_svg(
                                 icons::CHEVRON_LEFT,
-                                15.0,
+                                16.0,
                                 if can_back { c.foreground } else { nav_disabled_color },
                             )),
                     )
@@ -2430,11 +2434,13 @@ impl Render for TeldriveApp {
                             })
                             .child(icon_svg(
                                 icons::CHEVRON_RIGHT,
-                                15.0,
+                                16.0,
                                 if can_forward { c.foreground } else { nav_disabled_color },
                             )),
                     )
-                    .child(
+                    .child({
+                        let spin_seq = self.refresh_spin_seq;
+                        let refresh_icon = icon_svg(icons::ARROWS_ROTATE_RIGHT, 16.0, c.muted);
                         div()
                             .id("btn-nav-refresh")
                             .size(px(32.0))
@@ -2452,8 +2458,23 @@ impl Render for TeldriveApp {
                                     });
                                 }
                             })
-                            .child(icon_svg(icons::ARROWS_ROTATE_RIGHT, 15.0, c.muted)),
-                    ),
+                            .child(if spin_seq > 0 {
+                                refresh_icon
+                                    .with_animation(
+                                        ("nav-refresh-spin", spin_seq),
+                                        Animation::new(std::time::Duration::from_millis(550))
+                                            .with_easing(ease_in_out),
+                                        |svg, delta| {
+                                            svg.with_transformation(Transformation::rotate(
+                                                percentage(delta),
+                                            ))
+                                        },
+                                    )
+                                    .into_any_element()
+                            } else {
+                                refresh_icon.into_any_element()
+                            })
+                    }),
             )
             .when(is_md, |bar| {
                 bar.child(
