@@ -1975,7 +1975,11 @@ fn render_appearance(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> An
                 })
                 .on_click({
                     let entity = entity.clone();
-                    move |_, _, cx| {
+                    move |_, window, cx| {
+                        theme::apply_teldrive_theme(
+                            theme::is_dark_appearance(window.appearance()),
+                            cx,
+                        );
                         entity.update(cx, |this, cx| {
                             this.pref_theme_choice = ThemeChoice::System;
                             crate::prefs::save_theme(ThemeChoice::System);

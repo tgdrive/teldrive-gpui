@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Teldrive
+GenericName=Cloud Storage Client
+Comment=Native GPUI desktop client for Teldrive
+Exec=teldrive-gpui %U
+Icon=io.github.tgdrive.teldrive
+Terminal=false
+Categories=Network;FileTransfer;Utility;
+StartupNotify=true
+StartupWMClass=io.github.tgdrive.teldrive

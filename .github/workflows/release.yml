@@ -70,23 +70,148 @@ jobs:
         with:
           key: release-${{ matrix.label }}
 
-      - name: Build and package (Unix)
-        if: runner.os != 'Windows'
+      - name: Install Zig (Linux GLIBC 2.35 pinning)
+        if: runner.os == 'Linux'
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.14.1
+
+      - name: Install Linux packaging tools
+        if: runner.os == 'Linux'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild,cargo-deb,cargo-generate-rpm
+
+      - name: Build and package (Linux)
+        if: runner.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME}"
+          # Debian and RPM sort `~` before release versions (e.g. 0.1.0~alpha.2 < 0.1.0).
+          pkg_version="${version#v}"
+          pkg_version="${pkg_version//-/\~}"
+          mkdir -p dist
+          IFS=',' read -ra TARGETS <<< "${{ matrix.targets }}"
+          for target in "${TARGETS[@]}"; do
+            cargo zigbuild --release --package teldrive-gpui --target "${target}.2.35"
+            bin="target/${target}/release/teldrive-gpui"
+            max_glibc=$(readelf --version-info "$bin" | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -Vu | tail -n1 || true)
+            echo "Max GLIBC symbol for ${target}: ${max_glibc:-none}"
+            if [ -n "$max_glibc" ]; then
+              highest=$(printf '%s\nGLIBC_2.35\n' "$max_glibc" | sort -Vu | tail -n1)
+              if [ "$highest" != "GLIBC_2.35" ]; then
+                echo "Error: ${bin} requires ${max_glibc}, exceeding GLIBC_2.35" >&2
+                exit 1
+              fi
+            fi
+
+            arch="${target%%-*}"
+            name="teldrive-gpui-${version}-${{ matrix.asset_os }}-${arch}"
+
+            # 1. Portable tar.gz with desktop entry and hicolor icons
+            stage="dist/${name}"
+            mkdir -p "${stage}/icons/hicolor/scalable/apps" "${stage}/icons/hicolor/256x256/apps"
+            cp "$bin" "${stage}/"
+            cp LICENSE "${stage}/" 2>/dev/null || true
+            cp packaging/linux/io.github.tgdrive.teldrive.desktop "${stage}/"
+            cp packaging/icons/teldrive.svg "${stage}/icons/hicolor/scalable/apps/io.github.tgdrive.teldrive.svg"
+            cp packaging/icons/teldrive-256.png "${stage}/icons/hicolor/256x256/apps/io.github.tgdrive.teldrive.png"
+            tar -C dist -czf "dist/${name}.tar.gz" "${name}"
+            rm -rf "${stage}"
+
+            # 2. Debian / Ubuntu .deb package
+            cargo deb --no-build --no-strip \
+              -p teldrive-gpui \
+              --target "$target" \
+              --deb-version "${pkg_version}" \
+              -o "dist/${name}.deb"
+
+            # 3. Fedora / RHEL / openSUSE .rpm package
+            cargo generate-rpm \
+              -p crates/teldrive-gpui \
+              --target "$target" \
+              -s "version = \"${pkg_version}\"" \
+              -o "dist/${name}.rpm"
+
+            # 4. Portable Linux .AppImage
+            appdir="dist/Teldrive.AppDir"
+            rm -rf "${appdir}"
+            mkdir -p \
+              "${appdir}/usr/bin" \
+              "${appdir}/usr/share/applications" \
+              "${appdir}/usr/share/icons/hicolor/scalable/apps" \
+              "${appdir}/usr/share/icons/hicolor/256x256/apps"
+            cp "$bin" "${appdir}/usr/bin/teldrive-gpui"
+            chmod +x "${appdir}/usr/bin/teldrive-gpui"
+            cp packaging/linux/io.github.tgdrive.teldrive.desktop "${appdir}/io.github.tgdrive.teldrive.desktop"
+            cp packaging/linux/io.github.tgdrive.teldrive.desktop "${appdir}/usr/share/applications/io.github.tgdrive.teldrive.desktop"
+            cp packaging/icons/teldrive-256.png "${appdir}/io.github.tgdrive.teldrive.png"
+            cp packaging/icons/teldrive-256.png "${appdir}/.DirIcon"
+            cp packaging/icons/teldrive-256.png "${appdir}/usr/share/icons/hicolor/256x256/apps/io.github.tgdrive.teldrive.png"
+            cp packaging/icons/teldrive.svg "${appdir}/usr/share/icons/hicolor/scalable/apps/io.github.tgdrive.teldrive.svg"
+            cat > "${appdir}/AppRun" <<'APPRUN'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          exec "$HERE/usr/bin/teldrive-gpui" "$@"
+          APPRUN
+            chmod +x "${appdir}/AppRun"
+
+            appimagetool="dist/appimagetool-${arch}.AppImage"
+            curl -fsSL -o "${appimagetool}" \
+              "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${arch}.AppImage"
+            chmod +x "${appimagetool}"
+            APPIMAGE_EXTRACT_AND_RUN=1 ARCH="${arch}" "${appimagetool}" "${appdir}" "dist/${name}.AppImage"
+            rm -rf "${appdir}" "${appimagetool}"
+          done
+
+      - name: Install macOS bundling tools (mpv + dylibbundler)
+        if: runner.os == 'macOS'
+        run: brew install mpv dylibbundler
+
+      - name: Build and package (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME}"
+          bundle_version="${version#v}"
           mkdir -p dist
           IFS=',' read -ra TARGETS <<< "${{ matrix.targets }}"
           for target in "${TARGETS[@]}"; do
             cargo build --release --package teldrive-gpui --target "$target"
             arch="${target%%-*}"
             name="teldrive-gpui-${version}-${{ matrix.asset_os }}-${arch}"
-            mkdir -p "dist/${name}"
-            cp "target/${target}/release/teldrive-gpui" "dist/${name}/"
-            cp LICENSE "dist/${name}/" 2>/dev/null || true
+            stage="dist/${name}"
+            app="${stage}/Teldrive.app"
+            mkdir -p "${app}/Contents/MacOS" "${app}/Contents/Resources" "${app}/Contents/Frameworks"
+            cp "target/${target}/release/teldrive-gpui" "${app}/Contents/MacOS/teldrive-gpui"
+            chmod +x "${app}/Contents/MacOS/teldrive-gpui"
+            sed "s/__VERSION__/${bundle_version}/g" packaging/macos/Info.plist > "${app}/Contents/Info.plist"
+            cp packaging/icons/teldrive.icns "${app}/Contents/Resources/teldrive.icns"
+
+            # Bundle libmpv + transitive Homebrew dylibs when host arch matches target arch
+            mpv_dylib="$(brew --prefix mpv)/lib/libmpv.2.dylib"
+            if [ -f "$mpv_dylib" ] && [ "$arch" = "aarch64" ] && lipo -archs "$mpv_dylib" | grep -qw "arm64"; then
+              cp "$mpv_dylib" "${app}/Contents/Frameworks/libmpv.2.dylib"
+              chmod u+w "${app}/Contents/Frameworks/libmpv.2.dylib"
+              dylibbundler -of -b \
+                -x "${app}/Contents/Frameworks/libmpv.2.dylib" \
+                -d "${app}/Contents/Frameworks" \
+                -p "@loader_path"
+            fi
+
+            cp LICENSE "${stage}/" 2>/dev/null || true
             tar -C dist -czf "dist/${name}.tar.gz" "${name}"
-            rm -rf "dist/${name}"
+
+            # Drag-to-Applications .dmg
+            dmg_stage="dist/dmg-${arch}"
+            rm -rf "${dmg_stage}"
+            mkdir -p "${dmg_stage}"
+            cp -R "${app}" "${dmg_stage}/Teldrive.app"
+            ln -s /Applications "${dmg_stage}/Applications"
+            hdiutil create -volname "Teldrive" -srcfolder "${dmg_stage}" -ov -format UDZO "dist/${name}.dmg"
+            rm -rf "${stage}" "${dmg_stage}"
           done
 
       - name: Build and package (Windows)
@@ -95,6 +220,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $version = $env:GITHUB_REF_NAME
+          $appVersion = $version.TrimStart('v')
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           foreach ($target in "${{ matrix.targets }}".Split(',')) {
             cargo build --release --package teldrive-gpui --target $target
@@ -105,7 +231,46 @@ jobs:
             New-Item -ItemType Directory -Force -Path $stage | Out-Null
             Copy-Item "target\$target\release\teldrive-gpui.exe" "$stage\"
             if (Test-Path LICENSE) { Copy-Item LICENSE "$stage\" }
+
+            # Bundle libmpv-2.dll for x86_64 from latest shinchiro/mpv-winbuild-cmake release
+            if ($arch -eq 'x86_64') {
+              try {
+                $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest" -Headers @{ "User-Agent" = "teldrive-gpui-ci" }
+                $asset = $rel.assets | Where-Object { $_.name -match '^mpv-dev-x86_64-\d{8}.*\.7z$' -and $_.name -notmatch 'v3' } | Select-Object -First 1
+                if ($asset) {
+                  $mpvArchive = "dist\mpv-dev.7z"
+                  Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $mpvArchive
+                  7z e $mpvArchive "libmpv-2.dll" "-o$stage" -y | Out-Null
+                  Remove-Item -Force $mpvArchive
+                }
+              } catch {
+                Write-Warning "Could not bundle libmpv-2.dll automatically: $_"
+              }
+            }
+
+            # 1. Portable .zip
             Compress-Archive -Path "$stage\*" -DestinationPath "dist\$name.zip" -Force
+
+            # 2. Windows Inno Setup installer (.exe)
+            $iscc = Get-Command iscc -ErrorAction SilentlyContinue
+            if (-not $iscc -and (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+              $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+            }
+            if ($iscc) {
+              $archMode = if ($arch -eq 'aarch64') { 'arm64' } else { 'x64compatible' }
+              $stageAbs = (Resolve-Path $stage).Path
+              $distAbs = (Resolve-Path dist).Path
+              & $iscc `
+                "/DAppVersion=$appVersion" `
+                "/DStageDir=$stageAbs" `
+                "/DOutputDir=$distAbs" `
+                "/DOutputBaseFilename=$name-setup" `
+                "/DArchAllowed=$archMode" `
+                "/DArchInstall64=$archMode" `
+                "packaging\windows\teldrive.iss"
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+
             Remove-Item -Recurse -Force $stage
           }
 

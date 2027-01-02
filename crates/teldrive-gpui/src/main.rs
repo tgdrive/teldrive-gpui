@@ -6,6 +6,7 @@
 
 mod assets;
 mod format;
+mod platform_icon;
 mod prefs;
 mod preview;
 mod queries;
@@ -22,14 +23,14 @@ use std::collections::{BTreeSet, HashMap};
 use std::str::FromStr;
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable as _,
+    App, AppContext as _, Bounds, Context, DisplayId, Entity, FocusHandle, Focusable as _,
     FontWeight, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent,
     ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled,
-    TaskExt as _, TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div,
+    TaskExt as _, TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div, point,
     prelude::FluentBuilder as _, px, size,
 };
 #[cfg(target_os = "macos")]
-use gpui::{Menu, MenuItem};
+use gpui::{Menu, MenuItem, OsAction};
 use gpui_base::{Scrollbar, ScrollbarMode};
 use gpui_tanstack::{QueryClient, RouteTransition, Router};
 use heroui_components::{
@@ -277,6 +278,8 @@ pub struct TeldriveApp {
     pub pj_selected_template: String,
     pub pj_submitting: bool,
     pub pj_error: Option<String>,
+    pub saved_window_state: Option<prefs::SavedWindowState>,
+    window_state_save_task: Option<gpui::Task<()>>,
 }
 
 impl TeldriveApp {
@@ -288,6 +291,29 @@ impl TeldriveApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        platform_icon::apply_window_icon(window);
+
+        let resolved_dark = theme::resolve_dark(initial_theme_choice, window.appearance());
+        theme::apply_teldrive_theme(resolved_dark, cx);
+
+        cx.observe_window_appearance(window, |this, window, cx| {
+            if this.pref_theme_choice == ThemeChoice::System {
+                theme::apply_teldrive_theme(theme::is_dark_appearance(window.appearance()), cx);
+                cx.notify();
+            }
+        })
+        .detach();
+
+        cx.observe_window_bounds(window, |this, window, cx| {
+            this.schedule_window_state_save(window, cx);
+        })
+        .detach();
+
+        cx.observe_window_display(window, |this, window, cx| {
+            this.schedule_window_state_save(window, cx);
+        })
+        .detach();
+
         let api = TeldriveApi::from_persisted_or_env();
         let query_client = cx.new(|_| QueryClient::new());
         let router = cx.new(|_| {
@@ -633,11 +659,39 @@ impl TeldriveApp {
             pj_selected_template: String::new(),
             pj_submitting: false,
             pj_error: None,
+            saved_window_state: saved_prefs.window_state,
+            window_state_save_task: None,
         };
         if !start_demo && initial_route == TeldriveRoute::Login && app.api.has_session_cookies() {
             app.restore_persisted_session(cx);
         }
         app
+    }
+
+    fn schedule_window_state_save(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let (bounds, mode) = match window.window_bounds() {
+            WindowBounds::Windowed(b) => (b, prefs::SavedWindowMode::Windowed),
+            WindowBounds::Maximized(b) => (b, prefs::SavedWindowMode::Maximized),
+            WindowBounds::Fullscreen(b) => (b, prefs::SavedWindowMode::Fullscreen),
+        };
+        let state = prefs::SavedWindowState {
+            x: f32::from(bounds.origin.x),
+            y: f32::from(bounds.origin.y),
+            width: f32::from(bounds.size.width).max(640.0),
+            height: f32::from(bounds.size.height).max(480.0),
+            mode,
+            display_id: window.display(cx).map(|d| u64::from(d.id())),
+        };
+        if self.saved_window_state == Some(state) {
+            return;
+        }
+        self.saved_window_state = Some(state);
+        self.window_state_save_task = Some(cx.spawn(async move |_, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(400))
+                .await;
+            prefs::save_window_state(state);
+        }));
     }
 
     pub fn save_prefs(&self) {
@@ -665,6 +719,7 @@ impl TeldriveApp {
             caption_text_color: self.pref_caption_text_color.to_string(),
             caption_bg_color: self.pref_caption_bg_color.to_string(),
             caption_edge_color: self.pref_caption_edge_color.to_string(),
+            window_state: self.saved_window_state,
         });
     }
 
@@ -5585,6 +5640,150 @@ fn toolbar_icon_btn(
         .child(icon_svg(icon_path, 15.0, color))
 }
 
+fn clamp_window_rect_to_display(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    display_bounds: Bounds<gpui::Pixels>,
+) -> Bounds<gpui::Pixels> {
+    let dw = f32::from(display_bounds.size.width).max(640.0);
+    let dh = f32::from(display_bounds.size.height).max(480.0);
+    let dx = f32::from(display_bounds.origin.x);
+    let dy = f32::from(display_bounds.origin.y);
+
+    let clamped_w = w.clamp(640.0, dw);
+    let clamped_h = h.clamp(480.0, dh);
+    let min_x = dx - clamped_w + 120.0;
+    let max_x = dx + dw - 120.0;
+    let min_y = dy;
+    let max_y = (dy + dh - 64.0).max(dy);
+
+    Bounds::new(
+        point(px(x.clamp(min_x, max_x)), px(y.clamp(min_y, max_y))),
+        size(px(clamped_w), px(clamped_h)),
+    )
+}
+
+fn resolve_initial_window_bounds(
+    cli_size: Option<(f32, f32)>,
+    saved: Option<prefs::SavedWindowState>,
+    cx: &App,
+) -> (WindowBounds, Option<DisplayId>) {
+    if let Some((w, h)) = cli_size {
+        let bounds = Bounds::centered(None, size(px(w.max(640.0)), px(h.max(480.0))), cx);
+        return (WindowBounds::Windowed(bounds), None);
+    }
+
+    if let Some(st) = saved {
+        if st.x.is_finite()
+            && st.y.is_finite()
+            && st.width.is_finite()
+            && st.height.is_finite()
+        {
+            let w = st.width.max(640.0);
+            let h = st.height.max(480.0);
+            let displays = cx.displays();
+            let matched_display = st
+                .display_id
+                .and_then(|id| displays.iter().find(|d| u64::from(d.id()) == id).cloned())
+                .or_else(|| {
+                    displays.iter().find(|d| {
+                        let b = d.bounds();
+                        let bx = f32::from(b.origin.x);
+                        let by = f32::from(b.origin.y);
+                        let bw = f32::from(b.size.width);
+                        let bh = f32::from(b.size.height);
+                        st.x + w > bx + 64.0
+                            && st.x < bx + bw - 64.0
+                            && st.y + 34.0 > by
+                            && st.y < by + bh - 48.0
+                    })
+                    .cloned()
+                });
+
+            let (bounds, display_id) = if let Some(display) = matched_display {
+                let b = clamp_window_rect_to_display(st.x, st.y, w, h, display.bounds());
+                (b, Some(display.id()))
+            } else {
+                (Bounds::centered(None, size(px(w), px(h)), cx), None)
+            };
+
+            let wb = match st.mode {
+                prefs::SavedWindowMode::Windowed => WindowBounds::Windowed(bounds),
+                prefs::SavedWindowMode::Maximized => WindowBounds::Maximized(bounds),
+                prefs::SavedWindowMode::Fullscreen => WindowBounds::Fullscreen(bounds),
+            };
+            return (wb, display_id);
+        }
+    }
+
+    let bounds = Bounds::centered(None, size(px(1360.0), px(860.0)), cx);
+    (WindowBounds::Windowed(bounds), None)
+}
+
+#[derive(Clone)]
+struct LaunchConfig {
+    initial_route: TeldriveRoute,
+    start_demo: bool,
+    cli_dark: bool,
+    cli_light: bool,
+    cli_size: Option<(f32, f32)>,
+    open_menu: Option<String>,
+}
+
+fn open_main_window(cfg: LaunchConfig, cx: &mut App) {
+    let saved_prefs = prefs::load();
+    let initial_theme_choice = if cfg.cli_dark {
+        ThemeChoice::Dark
+    } else if cfg.cli_light {
+        ThemeChoice::Light
+    } else {
+        saved_prefs.theme
+    };
+    let (window_bounds, display_id) =
+        resolve_initial_window_bounds(cfg.cli_size, saved_prefs.window_state, cx);
+    let options = WindowOptions {
+        window_bounds: Some(window_bounds),
+        display_id,
+        window_min_size: Some(size(px(640.0), px(480.0))),
+        app_id: Some("io.github.tgdrive.teldrive".into()),
+        titlebar: Some(TitlebarOptions {
+            title: Some("Teldrive".into()),
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(12.0), px(10.0))),
+        }),
+        ..Default::default()
+    };
+    let open_menu = cfg.open_menu.clone();
+    let initial_route = cfg.initial_route.clone();
+    let start_demo = cfg.start_demo;
+    gpui_kit::open_window(options, cx, move |window, cx| {
+        let open_menu = open_menu.clone();
+        cx.new(|cx| {
+            let mut app = TeldriveApp::new(
+                initial_route.clone(),
+                start_demo,
+                initial_theme_choice,
+                saved_prefs.clone(),
+                window,
+                cx,
+            );
+            match open_menu.as_deref() {
+                Some("status") => app.tasks_status_menu_open = true,
+                Some("queues") => app.tasks_queues_menu_open = true,
+                Some("sort") => app.sort_menu_open = true,
+                Some("upload") => app.upload_menu_open = true,
+                Some("account") => app.account_menu_open = true,
+                Some("drawer") => app.mobile_sidebar_open = true,
+                _ => {}
+            }
+            app
+        })
+    })
+    .detach_and_log_err(cx);
+}
+
 fn main() {
     // Filter out `-psn_*` process serial number arguments injected by macOS Finder launches.
     let args: Vec<String> = std::env::args()
@@ -5613,119 +5812,152 @@ fn main() {
                 TeldriveRoute::Login
             }
         });
-
+    let cli_size = args
+        .iter()
+        .find_map(|a| a.strip_prefix("--size="))
+        .and_then(|s| s.split_once('x'))
+        .and_then(|(w, h)| Some((w.parse::<f32>().ok()?, h.parse::<f32>().ok()?)));
     let open_menu = args
         .iter()
         .find_map(|a| a.strip_prefix("--open-menu="))
         .map(str::to_string);
 
-    gpui_kit::application()
-        .with_assets(assets::TeldriveAssets)
-        .run(move |cx: &mut App| {
-            assets::register_fonts(cx);
-            gpui_base::init(cx);
-            heroui_tokens::init(cx);
-            // Apply Teldrive's exact OKLCH theme overrides (`globals.css`) on top of HeroUI v3.
-            theme::apply_teldrive_theme(start_dark, cx);
+    let launch_cfg = LaunchConfig {
+        initial_route,
+        start_demo,
+        cli_dark,
+        cli_light,
+        cli_size,
+        open_menu,
+    };
 
-            cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
-            #[cfg(target_os = "macos")]
-            {
-                cx.on_action(|_: &Hide, cx: &mut App| cx.hide());
-                cx.on_action(|_: &HideOthers, cx: &mut App| cx.hide_other_apps());
-                cx.on_action(|_: &ShowAll, cx: &mut App| cx.unhide_other_apps());
-            }
+    let reopen_cfg = LaunchConfig {
+        open_menu: None,
+        ..launch_cfg.clone()
+    };
 
-            let mut bindings = vec![
-                KeyBinding::new(
-                    if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" },
-                    FocusSearch,
-                    None,
-                ),
-                KeyBinding::new(
-                    if cfg!(target_os = "macos") { "cmd-q" } else { "ctrl-q" },
-                    Quit,
-                    None,
-                ),
-                KeyBinding::new("alt-up", NavigateUp, None),
-                KeyBinding::new("escape", DismissOverlay, None),
-            ];
-            if cfg!(target_os = "macos") {
-                bindings.extend([
-                    KeyBinding::new("cmd-h", Hide, None),
-                    KeyBinding::new("cmd-alt-h", HideOthers, None),
-                    KeyBinding::new("cmd-w", CloseWindow, None),
-                    KeyBinding::new("cmd-m", MinimizeWindow, None),
-                ]);
-            }
-            cx.bind_keys(bindings);
+    let app = gpui_kit::application().with_assets(assets::TeldriveAssets);
+    app.on_reopen(move |cx: &mut App| {
+        if cx.windows().is_empty() {
+            open_main_window(reopen_cfg.clone(), cx);
+        } else {
+            cx.activate(true);
+        }
+    });
 
-            #[cfg(target_os = "macos")]
-            cx.set_menus(vec![
-                Menu {
-                    name: "Teldrive".into(),
-                    disabled: false,
-                    items: vec![
-                        MenuItem::action("Hide Teldrive", Hide),
-                        MenuItem::action("Hide Others", HideOthers),
-                        MenuItem::action("Show All", ShowAll),
-                        MenuItem::separator(),
-                        MenuItem::action("Quit Teldrive", Quit),
-                    ],
-                },
-                Menu {
-                    name: "Window".into(),
-                    disabled: false,
-                    items: vec![
-                        MenuItem::action("Close Window", CloseWindow),
-                        MenuItem::action("Minimize", MinimizeWindow),
-                        MenuItem::action("Zoom", ZoomWindow),
-                    ],
-                },
+    app.run(move |cx: &mut App| {
+        assets::register_fonts(cx);
+        gpui_base::init(cx);
+        heroui_tokens::init(cx);
+        // Apply Teldrive's exact OKLCH theme overrides (`globals.css`) on top of HeroUI v3.
+        theme::apply_teldrive_theme(start_dark, cx);
+
+        cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
+        #[cfg(target_os = "macos")]
+        {
+            cx.on_action(|_: &Hide, cx: &mut App| cx.hide());
+            cx.on_action(|_: &HideOthers, cx: &mut App| cx.hide_other_apps());
+            cx.on_action(|_: &ShowAll, cx: &mut App| cx.unhide_other_apps());
+        }
+
+        let mut bindings = vec![
+            KeyBinding::new(
+                if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" },
+                FocusSearch,
+                None,
+            ),
+            KeyBinding::new(
+                if cfg!(target_os = "macos") { "cmd-q" } else { "ctrl-q" },
+                Quit,
+                None,
+            ),
+            KeyBinding::new("alt-up", NavigateUp, None),
+            KeyBinding::new("escape", DismissOverlay, None),
+        ];
+        if cfg!(target_os = "macos") {
+            bindings.extend([
+                KeyBinding::new("cmd-h", Hide, None),
+                KeyBinding::new("cmd-alt-h", HideOthers, None),
+                KeyBinding::new("cmd-w", CloseWindow, None),
+                KeyBinding::new("cmd-m", MinimizeWindow, None),
             ]);
+        }
+        cx.bind_keys(bindings);
 
-            let (win_w, win_h) = args
-                .iter()
-                .find_map(|a| a.strip_prefix("--size="))
-                .and_then(|s| s.split_once('x'))
-                .and_then(|(w, h)| Some((w.parse::<f32>().ok()?, h.parse::<f32>().ok()?)))
-                .unwrap_or((1360.0, 860.0));
-            let bounds = Bounds::centered(None, size(px(win_w), px(win_h)), cx);
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(640.0), px(480.0))),
-                app_id: Some("io.github.tgdrive.teldrive".into()),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Teldrive".into()),
-                    appears_transparent: true,
-                    traffic_light_position: Some(gpui::point(px(12.0), px(10.0))),
-                }),
-                ..Default::default()
-            };
-            let open_menu = open_menu.clone();
-            gpui_kit::open_window(options, cx, move |window, cx| {
-                let open_menu = open_menu.clone();
-                cx.new(|cx| {
-                    let mut app = TeldriveApp::new(
-                        initial_route.clone(),
-                        start_demo,
-                        initial_theme_choice,
-                        saved_prefs.clone(),
-                        window,
-                        cx,
-                    );
-                    match open_menu.as_deref() {
-                        Some("status") => app.tasks_status_menu_open = true,
-                        Some("queues") => app.tasks_queues_menu_open = true,
-                        Some("sort") => app.sort_menu_open = true,
-                        Some("upload") => app.upload_menu_open = true,
-                        Some("account") => app.account_menu_open = true,
-                        Some("drawer") => app.mobile_sidebar_open = true,
-                        _ => {}
-                    }
-                    app
-                })
-            })
-            .detach_and_log_err(cx);
-        });
+        #[cfg(target_os = "macos")]
+        cx.set_menus(vec![
+            Menu {
+                name: "Teldrive".into(),
+                disabled: false,
+                items: vec![
+                    MenuItem::action("Hide Teldrive", Hide),
+                    MenuItem::action("Hide Others", HideOthers),
+                    MenuItem::action("Show All", ShowAll),
+                    MenuItem::separator(),
+                    MenuItem::action("Quit Teldrive", Quit),
+                ],
+            },
+            Menu {
+                name: "Edit".into(),
+                disabled: false,
+                items: vec![
+                    MenuItem::os_action("Cut", gpui_base::input::Cut, OsAction::Cut),
+                    MenuItem::os_action("Copy", gpui_base::input::Copy, OsAction::Copy),
+                    MenuItem::os_action("Paste", gpui_base::input::Paste, OsAction::Paste),
+                    MenuItem::separator(),
+                    MenuItem::os_action(
+                        "Select All",
+                        gpui_base::input::SelectAll,
+                        OsAction::SelectAll,
+                    ),
+                ],
+            },
+            Menu {
+                name: "Window".into(),
+                disabled: false,
+                items: vec![
+                    MenuItem::action("Close Window", CloseWindow),
+                    MenuItem::action("Minimize", MinimizeWindow),
+                    MenuItem::action("Zoom", ZoomWindow),
+                ],
+            },
+        ]);
+
+        open_main_window(launch_cfg.clone(), cx);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::WindowAppearance;
+
+    #[test]
+    fn resolve_dark_respects_system_appearance() {
+        assert!(theme::resolve_dark(ThemeChoice::Dark, WindowAppearance::Light));
+        assert!(!theme::resolve_dark(ThemeChoice::Light, WindowAppearance::Dark));
+        assert!(theme::resolve_dark(ThemeChoice::System, WindowAppearance::Dark));
+        assert!(theme::resolve_dark(
+            ThemeChoice::System,
+            WindowAppearance::VibrantDark
+        ));
+        assert!(!theme::resolve_dark(
+            ThemeChoice::System,
+            WindowAppearance::Light
+        ));
+        assert!(!theme::resolve_dark(
+            ThemeChoice::System,
+            WindowAppearance::VibrantLight
+        ));
+    }
+
+    #[test]
+    fn clamp_window_rect_keeps_titlebar_on_display() {
+        let display = Bounds::new(point(px(0.0), px(0.0)), size(px(1920.0), px(1080.0)));
+        let clamped = clamp_window_rect_to_display(-5000.0, -200.0, 400.0, 300.0, display);
+        assert!(f32::from(clamped.size.width) >= 640.0);
+        assert!(f32::from(clamped.size.height) >= 480.0);
+        assert!(f32::from(clamped.origin.y) >= 0.0);
+        assert!(f32::from(clamped.origin.x) + f32::from(clamped.size.width) >= 120.0);
+    }
 }

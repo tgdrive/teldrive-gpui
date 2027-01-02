@@ -51,6 +51,27 @@ fn default_black() -> String {
     "#000000".to_string()
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SavedWindowMode {
+    #[default]
+    Windowed,
+    Maximized,
+    Fullscreen,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedWindowState {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    #[serde(default)]
+    pub mode: SavedWindowMode,
+    #[serde(default)]
+    pub display_id: Option<u64>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct UserPrefs {
     #[serde(default)]
@@ -99,6 +120,8 @@ pub struct UserPrefs {
     pub caption_bg_color: String,
     #[serde(default = "default_black")]
     pub caption_edge_color: String,
+    #[serde(default)]
+    pub window_state: Option<SavedWindowState>,
 }
 
 impl Default for UserPrefs {
@@ -127,6 +150,7 @@ impl Default for UserPrefs {
             caption_text_color: default_white(),
             caption_bg_color: default_black(),
             caption_edge_color: default_black(),
+            window_state: None,
         }
     }
 }
@@ -367,6 +391,12 @@ pub fn save_theme(theme: ThemeChoice) {
     save(&prefs);
 }
 
+pub fn save_window_state(state: SavedWindowState) {
+    let mut prefs = load();
+    prefs.window_state = Some(state);
+    save(&prefs);
+}
+
 pub fn intern_locale(s: &str) -> &'static str {
     match s {
         "zh-CN" => "zh-CN",
@@ -425,5 +455,34 @@ pub fn intern_caption_color(s: &str, fallback: &'static str) -> &'static str {
         "#ff0000" => "#ff0000",
         "#0000ff" => "#0000ff",
         _ => fallback,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn user_prefs_backward_compat_without_window_state() {
+        let json = r#"{"theme":"dark","locale":"en"}"#;
+        let prefs: UserPrefs = serde_json::from_str(json).expect("legacy prefs should parse");
+        assert_eq!(prefs.theme, ThemeChoice::Dark);
+        assert!(prefs.window_state.is_none());
+    }
+
+    #[test]
+    fn user_prefs_roundtrip_window_state() {
+        let mut prefs = UserPrefs::default();
+        prefs.window_state = Some(SavedWindowState {
+            x: 120.0,
+            y: 80.0,
+            width: 1440.0,
+            height: 900.0,
+            mode: SavedWindowMode::Maximized,
+            display_id: Some(42),
+        });
+        let raw = serde_json::to_string(&prefs).expect("serialize");
+        let parsed: UserPrefs = serde_json::from_str(&raw).expect("deserialize");
+        assert_eq!(parsed.window_state, prefs.window_state);
     }
 }

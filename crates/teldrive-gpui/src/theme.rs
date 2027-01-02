@@ -3,7 +3,7 @@
 //! Teldrive's web UI (`teldrive/ui/src/styles/globals.css`) layers warm terracotta (light)
 //! and warm cinema gold (dark) OKLCH tokens directly onto `@heroui/styles`.
 
-use gpui::{App, Hsla, px, transparent_black};
+use gpui::{App, Hsla, WindowAppearance, px, transparent_black};
 use gpui_base::{ScrollbarMode, ScrollbarStyles, ScrollbarTheme};
 use heroui_components::{HeroPalette, HeroTheme, Oklch, ThemeMode};
 
@@ -65,6 +65,21 @@ pub fn teldrive_dark_theme() -> HeroTheme {
     p.border = Oklch::new(0.24, 0.008, 70.0);
     p.focus = p.accent;
     HeroTheme::from_palette(p)
+}
+
+pub fn is_dark_appearance(appearance: WindowAppearance) -> bool {
+    matches!(
+        appearance,
+        WindowAppearance::Dark | WindowAppearance::VibrantDark
+    )
+}
+
+pub fn resolve_dark(choice: crate::ThemeChoice, appearance: WindowAppearance) -> bool {
+    match choice {
+        crate::ThemeChoice::Dark => true,
+        crate::ThemeChoice::Light => false,
+        crate::ThemeChoice::System => is_dark_appearance(appearance),
+    }
 }
 
 pub fn apply_teldrive_theme(dark: bool, cx: &mut App) {

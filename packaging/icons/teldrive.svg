@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#2aabee"/>
+      <stop offset="100%" stop-color="#1e96d6"/>
+    </linearGradient>
+    <linearGradient id="flameOuter" x1="100%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ff2e00"/>
+      <stop offset="100%" stop-color="#d91a00"/>
+    </linearGradient>
+    <linearGradient id="flameMid" x1="100%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ff8c00"/>
+      <stop offset="100%" stop-color="#ff5500"/>
+    </linearGradient>
+    <linearGradient id="flameCore" x1="100%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#fff566"/>
+      <stop offset="100%" stop-color="#ffcc00"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Main circular badge -->
+  <circle cx="256" cy="256" r="248" fill="url(#bg)"/>
+
+  <!-- Left thruster flame -->
+  <g transform="translate(0, 0)">
+    <path d="M168 274 C150 256, 118 258, 108 282 C104 292, 108 302, 96 312 C88 318, 92 326, 98 326 C92 336, 78 344, 80 362 C81 372, 72 378, 78 386 C96 392, 114 378, 120 362 C126 350, 144 344, 154 334 C172 318, 184 292, 168 274 Z" fill="url(#flameOuter)"/>
+    <path d="M162 280 C148 266, 126 268, 118 288 C114 298, 116 306, 104 316 C100 322, 108 324, 106 332 C98 340, 88 350, 92 364 C94 372, 88 376, 92 380 C106 382, 116 368, 122 356 C128 344, 142 338, 150 328 C164 314, 174 292, 162 280 Z" fill="url(#flameMid)"/>
+    <path d="M156 286 C146 276, 132 278, 126 292 C122 302, 126 310, 118 322 C112 332, 108 342, 112 350 C122 348, 134 338, 144 326 C154 314, 164 296, 156 286 Z" fill="url(#flameCore)"/>
+  </g>
+
+  <!-- Right thruster flame -->
+  <g transform="translate(116, 56)">
+    <path d="M168 274 C150 256, 118 258, 108 282 C104 292, 108 302, 96 312 C88 318, 92 326, 98 326 C92 336, 78 344, 80 362 C81 372, 72 378, 78 386 C96 392, 114 378, 120 362 C126 350, 144 344, 154 334 C172 318, 184 292, 168 274 Z" fill="url(#flameOuter)"/>
+    <path d="M162 280 C148 266, 126 268, 118 288 C114 298, 116 306, 104 316 C100 322, 108 324, 106 332 C98 340, 88 350, 92 364 C94 372, 88 376, 92 380 C106 382, 116 368, 122 356 C128 344, 142 338, 150 328 C164 314, 174 292, 162 280 Z" fill="url(#flameMid)"/>
+    <path d="M156 286 C146 276, 132 278, 126 292 C122 302, 126 310, 118 322 C112 332, 108 342, 112 350 C122 348, 134 338, 144 326 C154 314, 164 296, 156 286 Z" fill="url(#flameCore)"/>
+  </g>
+
+  <!-- Crisp white paper plane -->
+  <path d="M388 134 C394 128, 388 118, 378 122 L124 226 C112 231, 112 248, 124 253 L188 276 L326 184 C330 181, 334 186, 330 190 L226 286 L296 342 C308 351, 325 345, 329 331 L388 134 Z" fill="#ffffff"/>
+</svg>

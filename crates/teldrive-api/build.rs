@@ -95,13 +95,48 @@ fn sanitize_spec(spec: &mut OpenAPI) {
     }
 }
 
-fn main() {
-    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
-    let spec_path = manifest_dir.join("openapi/teldrive.openapi.yaml");
-    println!("cargo:rerun-if-changed={}", spec_path.display());
+const DEFAULT_OPENAPI_URL: &str =
+    "https://raw.githubusercontent.com/tgdrive/teldrive/main/openapi/teldrive.openapi.yaml";
 
-    let raw = fs::read_to_string(&spec_path)
-        .unwrap_or_else(|e| panic!("failed to read OpenAPI spec at {}: {e}", spec_path.display()));
+fn load_openapi_yaml(out_dir: &std::path::Path) -> String {
+    println!("cargo:rerun-if-env-changed=TELDRIVE_OPENAPI_URL");
+    println!("cargo:rerun-if-env-changed=TELDRIVE_OPENAPI_REFRESH");
+
+    let url = env::var("TELDRIVE_OPENAPI_URL")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| DEFAULT_OPENAPI_URL.to_string());
+
+    let cached_spec = out_dir.join("teldrive.openapi.yaml");
+    let cached_url = out_dir.join("teldrive.openapi.url");
+    let force_refresh = env::var("TELDRIVE_OPENAPI_REFRESH")
+        .map(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"))
+        .unwrap_or(false);
+
+    if !force_refresh
+        && cached_spec.is_file()
+        && fs::read_to_string(&cached_url).ok().as_deref() == Some(url.as_str())
+    {
+        if let Ok(raw) = fs::read_to_string(&cached_spec) {
+            return raw;
+        }
+    }
+
+    let raw = ureq::get(&url)
+        .call()
+        .unwrap_or_else(|e| panic!("failed to fetch OpenAPI spec from {url}: {e}"))
+        .into_string()
+        .unwrap_or_else(|e| panic!("failed to read OpenAPI response body from {url}: {e}"));
+
+    let _ = fs::write(&cached_spec, &raw);
+    let _ = fs::write(&cached_url, &url);
+    raw
+}
+
+fn main() {
+    let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
+    let raw = load_openapi_yaml(&out_dir);
     let mut spec: OpenAPI = serde_yaml::from_str(&raw)
         .unwrap_or_else(|e| panic!("failed to parse OpenAPI 3.0 YAML: {e}"));
 

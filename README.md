@@ -11,30 +11,35 @@ Native cross-platform desktop client for [Teldrive](https://github.com/tgdrive/t
 
 ## Installation
 
-Download the archive for your platform and architecture from [GitHub Releases](https://github.com/tgdrive/teldrive-gpui/releases).
+Download the installer or archive for your platform and architecture from [GitHub Releases](https://github.com/tgdrive/teldrive-gpui/releases).
 
-> **Required runtime dependency (`libmpv`):** `libmpv` is required on all platforms for native video and audio playback. You can also point to a custom library path on any OS with `TELDRIVE_MPV_LIB=/path/to/libmpv`.
+> **Runtime dependency (`libmpv`):** `libmpv` is required for native video and audio playback. Linux `.deb`/`.rpm` packages declare it as a dependency automatically, Apple Silicon macOS `.dmg`/`.tar.gz` and Windows `x86_64` releases bundle it directly, and you can always override the library path with `TELDRIVE_MPV_LIB=/path/to/libmpv`.
 
-### Linux (`x86_64` / `aarch64`)
+### Linux (`x86_64` / `aarch64`, GLIBC 2.35+)
 
-**Runtime dependencies:**
-- `libmpv` (`libmpv2` / `libmpv.so.2`) — **required**
-- Vulkan-capable GPU driver and standard desktop libraries (`libwayland-client` or `libx11`/`libxcb`, `libxkbcommon`, `libfontconfig`, `libfreetype`, `libasound2`)
+**Debian / Ubuntu (`.deb` — installs `libmpv`, desktop entry & icon automatically):**
 
 ```bash
-# Debian / Ubuntu
-sudo apt install libmpv2 libvulkan1 libfontconfig1 libfreetype6 libxkbcommon0 libxkbcommon-x11-0 libasound2t64
-
-# Arch Linux
-sudo pacman -S mpv vulkan-icd-loader fontconfig freetype2 libxkbcommon libxkbcommon-x11 alsa-lib
-
-# Fedora
-sudo dnf install mpv-libs vulkan-loader fontconfig freetype libxkbcommon libxkbcommon-x11 alsa-lib
+sudo apt install ./teldrive-gpui-*-linux-*.deb
 ```
 
-**Install & run:**
+**Fedora / RHEL / openSUSE (`.rpm` — installs `mpv-libs`, desktop entry & icon automatically):**
 
 ```bash
+sudo dnf install ./teldrive-gpui-*-linux-*.rpm
+```
+
+**AppImage (portable single file for any distro):**
+
+```bash
+chmod +x teldrive-gpui-*-linux-*.AppImage
+./teldrive-gpui-*-linux-*.AppImage
+```
+
+**Portable `.tar.gz` (includes `.desktop` and hicolor icons):**
+
+```bash
+# Ensure runtime libs (libmpv2 / mpv, vulkan, wayland/x11, xkbcommon) are installed
 tar -xzf teldrive-gpui-*-linux-*.tar.gz
 cd teldrive-gpui-*-linux-*
 ./teldrive-gpui
@@ -48,35 +53,17 @@ nix run github:tgdrive/teldrive-gpui
 
 ### macOS (Apple Silicon `aarch64` / Intel `x86_64`)
 
-**Runtime dependencies:**
-- macOS 11+ with Metal support (built-in)
-- `libmpv` via Homebrew — **required**:
+- **Apple Silicon (`aarch64`)**: Open `teldrive-gpui-<version>-macos-aarch64.dmg` and drag **Teldrive.app** into **Applications** (`libmpv.2.dylib` is bundled inside `Teldrive.app`).
+- **Intel (`x86_64`)**: Install `libmpv` via `brew install mpv`, then open `teldrive-gpui-<version>-macos-x86_64.dmg` and drag **Teldrive.app** into **Applications**.
+- Alpha builds are not yet notarized; if Gatekeeper blocks first launch, run:
   ```bash
-  brew install mpv
+  xattr -dr com.apple.quarantine /Applications/Teldrive.app
   ```
-  `teldrive-gpui` automatically probes `/opt/homebrew/lib/libmpv.2.dylib` (Apple Silicon) and `/usr/local/lib/libmpv.2.dylib` (Intel).
-
-**Install & run:**
-
-```bash
-tar -xzf teldrive-gpui-*-macos-*.tar.gz
-cd teldrive-gpui-*-macos-*
-# Alpha builds are not yet notarized
-xattr -dr com.apple.quarantine ./teldrive-gpui
-./teldrive-gpui
-```
 
 ### Windows (`x86_64` / `aarch64`)
 
-**Runtime dependencies:**
-- Windows 10/11 with DirectX 11 (built-in) and the [Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)
-- `libmpv-2.dll` — **required**:
-  Download a matching `mpv-dev-*` archive from [shinchiro/mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake/releases) and place `libmpv-2.dll` in the same folder as `teldrive-gpui.exe` (or on your `PATH`).
-
-**Install & run:**
-1. Extract `teldrive-gpui-<version>-windows-<arch>.zip`.
-2. Place `libmpv-2.dll` next to `teldrive-gpui.exe`.
-3. Run `teldrive-gpui.exe`.
+- **Installer (recommended)**: Run `teldrive-gpui-<version>-windows-<arch>-setup.exe` (`x86_64` bundles `libmpv-2.dll` automatically).
+- **Portable `.zip`**: Extract `teldrive-gpui-<version>-windows-<arch>.zip` and run `teldrive-gpui.exe` (`x86_64` includes `libmpv-2.dll`; for `aarch64`, place a matching `libmpv-2.dll` next to `teldrive-gpui.exe` or set `TELDRIVE_MPV_LIB`).
 
 ## Building from Source
 
