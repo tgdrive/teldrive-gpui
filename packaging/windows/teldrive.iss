@@ -27,7 +27,6 @@ AppSupportURL=https://github.com/tgdrive/teldrive-gpui/issues
 DefaultDirName={autopf}\Teldrive
 DefaultGroupName=Teldrive
 AllowNoIcons=yes
-LicenseFile=..\..\LICENSE
 SetupIconFile=..\icons\teldrive.ico
 UninstallDisplayIcon={app}\teldrive-gpui.exe
 Compression=lzma2/max
@@ -49,7 +48,6 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 Source: "{#StageDir}\teldrive-gpui.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\libmpv-2.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
-Source: "{#StageDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 
 [Icons]
 Name: "{group}\Teldrive"; Filename: "{app}\teldrive-gpui.exe"

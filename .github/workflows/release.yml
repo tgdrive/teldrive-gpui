@@ -113,7 +113,6 @@ jobs:
             stage="dist/${name}"
             mkdir -p "${stage}/icons/hicolor/scalable/apps" "${stage}/icons/hicolor/256x256/apps"
             cp "$bin" "${stage}/"
-            cp LICENSE "${stage}/" 2>/dev/null || true
             cp packaging/linux/io.github.tgdrive.teldrive.desktop "${stage}/"
             cp packaging/icons/teldrive.svg "${stage}/icons/hicolor/scalable/apps/io.github.tgdrive.teldrive.svg"
             cp packaging/icons/teldrive-256.png "${stage}/icons/hicolor/256x256/apps/io.github.tgdrive.teldrive.png"
@@ -201,7 +200,6 @@ jobs:
                 -p "@loader_path"
             fi
 
-            cp LICENSE "${stage}/" 2>/dev/null || true
             tar -C dist -czf "dist/${name}.tar.gz" "${name}"
 
             # Drag-to-Applications .dmg
@@ -230,7 +228,6 @@ jobs:
             $stage = "dist\$name"
             New-Item -ItemType Directory -Force -Path $stage | Out-Null
             Copy-Item "target\$target\release\teldrive-gpui.exe" "$stage\"
-            if (Test-Path LICENSE) { Copy-Item LICENSE "$stage\" }
 
             # Bundle libmpv-2.dll for x86_64 from latest shinchiro/mpv-winbuild-cmake release
             if ($arch -eq 'x86_64') {
