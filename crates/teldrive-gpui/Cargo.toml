@@ -37,7 +37,7 @@ winresource = "0.1"
 name = "teldrive-gpui"
 maintainer = "Teldrive Contributors <https://github.com/tgdrive/teldrive-gpui>"
 copyright = "Copyright (c) Teldrive Contributors"
-license-file = ["../../LICENSE", "0"]
+license-file = ["LICENSE", "0"]
 section = "net"
 priority = "optional"
 extended-description = """\
@@ -46,19 +46,19 @@ native transfers, and full Web UI feature parity."""
 depends = "libmpv2 | libmpv1, libvulkan1, libwayland-client0, libxkbcommon0, libasound2t64 | libasound2"
 assets = [
     ["target/release/teldrive-gpui", "usr/bin/teldrive-gpui", "755"],
-    ["../../packaging/linux/io.github.tgdrive.teldrive.desktop", "usr/share/applications/io.github.tgdrive.teldrive.desktop", "644"],
-    ["../../packaging/icons/teldrive.svg", "usr/share/icons/hicolor/scalable/apps/io.github.tgdrive.teldrive.svg", "644"],
-    ["../../packaging/icons/teldrive-256.png", "usr/share/icons/hicolor/256x256/apps/io.github.tgdrive.teldrive.png", "644"],
+    ["packaging/linux/io.github.tgdrive.teldrive.desktop", "usr/share/applications/io.github.tgdrive.teldrive.desktop", "644"],
+    ["packaging/icons/teldrive.svg", "usr/share/icons/hicolor/scalable/apps/io.github.tgdrive.teldrive.svg", "644"],
+    ["packaging/icons/teldrive-256.png", "usr/share/icons/hicolor/256x256/apps/io.github.tgdrive.teldrive.png", "644"],
 ]
 
 [package.metadata.generate-rpm]
 auto-req = "no"
 assets = [
     { source = "target/release/teldrive-gpui", dest = "/usr/bin/teldrive-gpui", mode = "755" },
-    { source = "../../packaging/linux/io.github.tgdrive.teldrive.desktop", dest = "/usr/share/applications/io.github.tgdrive.teldrive.desktop", mode = "644" },
-    { source = "../../packaging/icons/teldrive.svg", dest = "/usr/share/icons/hicolor/scalable/apps/io.github.tgdrive.teldrive.svg", mode = "644" },
-    { source = "../../packaging/icons/teldrive-256.png", dest = "/usr/share/icons/hicolor/256x256/apps/io.github.tgdrive.teldrive.png", mode = "644" },
-    { source = "../../LICENSE", dest = "/usr/share/licenses/teldrive-gpui/LICENSE", mode = "644", doc = true },
+    { source = "packaging/linux/io.github.tgdrive.teldrive.desktop", dest = "/usr/share/applications/io.github.tgdrive.teldrive.desktop", mode = "644" },
+    { source = "packaging/icons/teldrive.svg", dest = "/usr/share/icons/hicolor/scalable/apps/io.github.tgdrive.teldrive.svg", mode = "644" },
+    { source = "packaging/icons/teldrive-256.png", dest = "/usr/share/icons/hicolor/256x256/apps/io.github.tgdrive.teldrive.png", mode = "644" },
+    { source = "LICENSE", dest = "/usr/share/licenses/teldrive-gpui/LICENSE", mode = "644", doc = true },
 ]
 
 [package.metadata.generate-rpm.requires]
