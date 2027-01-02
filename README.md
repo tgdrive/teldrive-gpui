@@ -1,74 +1,98 @@
 # teldrive-gpui
 
-Native cross-platform desktop client for [Teldrive](https://github.com/tgdrive/teldrive) built with [GPUI](https://github.com/zed-industries/gpui) and [`heroui-gpui`](https://github.com/divyam234/heroui-gpui).
+Native cross-platform desktop client for [Teldrive](https://github.com/tgdrive/teldrive), built with [GPUI](https://github.com/zed-industries/gpui) and [`heroui-gpui`](https://github.com/divyam234/heroui-gpui).
+
+## Features
+
+- Full Teldrive workspace: Files, Recent, Bookmarks, Search, Shared, Shared with me, Storage, Tasks, Trash, Settings, and Login (Phone/Code/2FA, QR, Cookie).
+- Native GPU-accelerated video & audio preview via `libmpv` (Wayland subsurface, AppKit `NSView`, Win32 `HWND`), plus native PDF and image viewers.
+- Integrated cross-platform titlebar (native macOS traffic lights, Windows 11 Snap-aware controls, Linux CSD/SSD auto-detection for tiling & floating WMs).
+- Light and dark themes matching Teldrive's OKLCH design system.
 
 ## Installation
 
-Pre-built binaries for Linux, macOS, and Windows (`x86_64` and `aarch64`) are published on the [GitHub Releases](https://github.com/tgdrive/teldrive-gpui/releases) page.
+Download the archive for your platform and architecture from [GitHub Releases](https://github.com/tgdrive/teldrive-gpui/releases).
+
+> **Required runtime dependency (`libmpv`):** `libmpv` is required on all platforms for native video and audio playback. You can also point to a custom library path on any OS with `TELDRIVE_MPV_LIB=/path/to/libmpv`.
 
 ### Linux (`x86_64` / `aarch64`)
 
-1. Download `teldrive-gpui-<version>-linux-<arch>.tar.gz` from [Releases](https://github.com/tgdrive/teldrive-gpui/releases).
-2. Extract and run:
-   ```bash
-   tar -xzf teldrive-gpui-*-linux-*.tar.gz
-   cd teldrive-gpui-*-linux-*
-   ./teldrive-gpui
-   ```
-3. **Optional — native video/audio playback (`libmpv`)**:
-   ```bash
-   # Debian / Ubuntu
-   sudo apt install libmpv2
-   # Arch Linux
-   sudo pacman -S mpv
-   # Fedora
-   sudo dnf install mpv-libs
-   ```
-4. **Nix / NixOS**:
-   ```bash
-   nix run github:tgdrive/teldrive-gpui
-   ```
+**Runtime dependencies:**
+- `libmpv` (`libmpv2` / `libmpv.so.2`) — **required**
+- Vulkan-capable GPU driver and standard desktop libraries (`libwayland-client` or `libx11`/`libxcb`, `libxkbcommon`, `libfontconfig`, `libfreetype`, `libasound2`)
+
+```bash
+# Debian / Ubuntu
+sudo apt install libmpv2 libvulkan1 libfontconfig1 libfreetype6 libxkbcommon0 libxkbcommon-x11-0 libasound2t64
+
+# Arch Linux
+sudo pacman -S mpv vulkan-icd-loader fontconfig freetype2 libxkbcommon libxkbcommon-x11 alsa-lib
+
+# Fedora
+sudo dnf install mpv-libs vulkan-loader fontconfig freetype libxkbcommon libxkbcommon-x11 alsa-lib
+```
+
+**Install & run:**
+
+```bash
+tar -xzf teldrive-gpui-*-linux-*.tar.gz
+cd teldrive-gpui-*-linux-*
+./teldrive-gpui
+```
+
+**Nix / NixOS** (includes `mpv-unwrapped` and all runtime libraries):
+
+```bash
+nix run github:tgdrive/teldrive-gpui
+```
 
 ### macOS (Apple Silicon `aarch64` / Intel `x86_64`)
 
-1. Download `teldrive-gpui-<version>-macos-<arch>.tar.gz` from [Releases](https://github.com/tgdrive/teldrive-gpui/releases).
-2. Extract, clear quarantine (alpha builds are not yet notarized), and run:
-   ```bash
-   tar -xzf teldrive-gpui-*-macos-*.tar.gz
-   cd teldrive-gpui-*-macos-*
-   xattr -dr com.apple.quarantine ./teldrive-gpui
-   ./teldrive-gpui
-   ```
-3. **Optional — native video/audio playback (`libmpv`)**:
-   ```bash
-   brew install mpv
-   ```
-   `teldrive-gpui` automatically probes Homebrew's `/opt/homebrew/lib/libmpv.2.dylib` and `/usr/local/lib/libmpv.2.dylib`.
+**Runtime dependencies:**
+- macOS 11+ with Metal support (built-in)
+- `libmpv` via Homebrew — **required**:
+  ```bash
+  brew install mpv
+  ```
+  `teldrive-gpui` automatically probes `/opt/homebrew/lib/libmpv.2.dylib` (Apple Silicon) and `/usr/local/lib/libmpv.2.dylib` (Intel).
+
+**Install & run:**
+
+```bash
+tar -xzf teldrive-gpui-*-macos-*.tar.gz
+cd teldrive-gpui-*-macos-*
+# Alpha builds are not yet notarized
+xattr -dr com.apple.quarantine ./teldrive-gpui
+./teldrive-gpui
+```
 
 ### Windows (`x86_64` / `aarch64`)
 
-1. Download `teldrive-gpui-<version>-windows-<arch>.zip` from [Releases](https://github.com/tgdrive/teldrive-gpui/releases).
-2. Extract the archive and run `teldrive-gpui.exe`.
-3. **Optional — native video/audio playback (`libmpv`)**:
-   Download a `libmpv-2.dll` build (for example from [shinchiro/mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake/releases)) and place `libmpv-2.dll` in the same folder as `teldrive-gpui.exe` (or on your `PATH`).
+**Runtime dependencies:**
+- Windows 10/11 with DirectX 11 (built-in) and the [Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)
+- `libmpv-2.dll` — **required**:
+  Download a matching `mpv-dev-*` archive from [shinchiro/mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake/releases) and place `libmpv-2.dll` in the same folder as `teldrive-gpui.exe` (or on your `PATH`).
 
-> **Custom `libmpv` path (all platforms):** Set `TELDRIVE_MPV_LIB=/path/to/libmpv` if `libmpv` is installed in a non-standard location.
+**Install & run:**
+1. Extract `teldrive-gpui-<version>-windows-<arch>.zip`.
+2. Place `libmpv-2.dll` next to `teldrive-gpui.exe`.
+3. Run `teldrive-gpui.exe`.
 
 ## Building from Source
 
 Requires Rust (stable, edition 2024).
 
-### Linux dependencies
+### Linux build dependencies
 
 ```bash
 # Debian / Ubuntu
 sudo apt-get install -y \
   pkg-config libasound2-dev libfontconfig1-dev libfreetype6-dev \
   libssl-dev libwayland-dev libx11-dev libxcb1-dev \
-  libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev
+  libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev libmpv2
 ```
 
-Or enter the Nix dev shell (Linux & macOS):
+Or use the Nix dev shell (Linux & macOS):
 
 ```bash
 nix develop
@@ -86,4 +110,4 @@ cargo run --release -p teldrive-gpui -- --light
 ## Crates
 
 - **`crates/teldrive-api`** — OpenAPI 3.0 generated Rust client for the Teldrive API (via Progenitor) with cookie persistence and session auto-refresh.
-- **`crates/teldrive-gpui`** — Native GPUI desktop application matching Teldrive Web UI (Files, Recent, Bookmarks, Search, Shared, Shared with me, Storage, Tasks, Trash, Settings, and Login) with native `libmpv` video/audio preview and PDF/image viewers.
+- **`crates/teldrive-gpui`** — Native GPUI desktop application, native `libmpv` video/audio surface bridge, PDF/image previewers, and cross-platform window chrome.

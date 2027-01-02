@@ -5,8 +5,13 @@ on:
     branches: [main]
     paths-ignore:
       - 'README.md'
+      - '**/*.md'
       - '.github/workflows/release.yml'
   pull_request:
+    paths-ignore:
+      - 'README.md'
+      - '**/*.md'
+      - '.github/workflows/release.yml'
 
 jobs:
   check:
