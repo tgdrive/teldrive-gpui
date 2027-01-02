@@ -314,6 +314,13 @@ impl TeldriveApp {
         })
         .detach();
 
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() && !this.demo_mode {
+                this.query_client.update(cx, |qc, cx| qc.on_window_focus(cx));
+            }
+        })
+        .detach();
+
         let api = TeldriveApi::from_persisted_or_env();
         let query_client = cx.new(|_| QueryClient::new());
         let router = cx.new(|_| {
@@ -3474,8 +3481,8 @@ impl Render for TeldriveApp {
                                                             );
                                                             app.share_created_url = Some(full_url);
                                                             app.query_client.update(cx, |qc, cx| {
-                                                                qc.invalidate_prefix(<teldrive_api::ops::ListFileShares as gpui_tanstack::OpenApiQuery<_>>::PREFIX, cx);
-                                                                qc.invalidate_prefix(<teldrive_api::ops::ListShared as gpui_tanstack::OpenApiQuery<_>>::PREFIX, cx);
+                                                                qc.invalidate_api::<_, teldrive_api::ops::ListFileShares>(cx);
+                                                                qc.invalidate_api::<_, teldrive_api::ops::ListShared>(cx);
                                                             });
                                                             app.set_toast(
                                                                 "Share link created & copied to clipboard",
@@ -4888,8 +4895,8 @@ impl Render for TeldriveApp {
                                             match res {
                                                 Ok(Ok(_job)) => {
                                                     qc.update(cx, |qc, cx| {
-                                                        qc.invalidate_prefix(<teldrive_api::ops::ListJobs as gpui_tanstack::OpenApiQuery<_>>::PREFIX, cx);
-                                                        qc.invalidate_prefix(<teldrive_api::ops::GetJobStatistics as gpui_tanstack::OpenApiQuery<_>>::PREFIX, cx);
+                                                        qc.invalidate_api::<_, teldrive_api::ops::ListJobs>(cx);
+                                                        qc.invalidate_api::<_, teldrive_api::ops::GetJobStatistics>(cx);
                                                         qc.invalidate_prefix(&["files"], cx);
                                                     });
                                                     app.close_modal(cx);
@@ -5433,7 +5440,7 @@ impl Render for TeldriveApp {
                                         match res {
                                             Ok(Ok(saved)) => {
                                                 qc.update(cx, |qc, cx| {
-                                                    qc.invalidate_prefix(<teldrive_api::ops::ListPeriodicJobs as gpui_tanstack::OpenApiQuery<_>>::PREFIX, cx);
+                                                    qc.invalidate_api::<_, teldrive_api::ops::ListPeriodicJobs>(cx);
                                                 });
                                                 app.close_modal(cx);
                                                 let msg = if is_updating {
