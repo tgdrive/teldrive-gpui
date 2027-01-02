@@ -1245,4 +1245,22 @@ mod tests {
 
         let _ = std::fs::remove_file(tmp);
     }
+
+    #[cfg(feature = "tanstack")]
+    #[test]
+    fn generated_infinite_queries_support_cursor_roundtrip() {
+        use gpui_tanstack::OpenApiInfiniteQuery as _;
+
+        let files = ops::ListFiles::default();
+        let page2 = files.with_cursor(Some("abc123".to_string()));
+        assert_eq!(page2.cursor.as_ref().map(|c| c.as_str()), Some("abc123"));
+        assert!(page2.with_cursor(None).cursor.is_none());
+
+        let jobs = ops::ListJobs::default();
+        let jobs_p2 = jobs.with_cursor(Some("job-cursor-2".to_string()));
+        assert_eq!(
+            jobs_p2.cursor.as_ref().map(|c| c.as_str()),
+            Some("job-cursor-2")
+        );
+    }
 }

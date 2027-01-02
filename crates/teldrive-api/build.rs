@@ -339,9 +339,74 @@ fn extract_response_type(output: &syn::ReturnType) -> Option<proc_macro2::TokenS
     Some(qualify_types_path(inner_ty))
 }
 
+enum NextCursorPath {
+    Direct,
+    ViaMeta,
+}
+
+fn collect_next_cursor_structs(ast: &syn::File) -> std::collections::HashMap<String, NextCursorPath> {
+    let mut direct_structs = std::collections::HashSet::new();
+    let mut meta_field_types: Vec<(String, String)> = Vec::new();
+
+    for item in &ast.items {
+        let syn::Item::Mod(m) = item else {
+            continue;
+        };
+        if m.ident != "types" {
+            continue;
+        }
+        let Some((_, mod_items)) = &m.content else {
+            continue;
+        };
+        for mi in mod_items {
+            let syn::Item::Struct(st) = mi else {
+                continue;
+            };
+            let st_name = st.ident.to_string();
+            let syn::Fields::Named(named) = &st.fields else {
+                continue;
+            };
+            for field in &named.named {
+                let Some(fident) = &field.ident else {
+                    continue;
+                };
+                if fident == "next_cursor" {
+                    direct_structs.insert(st_name.clone());
+                } else if fident == "meta" {
+                    if let syn::Type::Path(tp) = &field.ty {
+                        if let Some(seg) = tp.path.segments.last() {
+                            meta_field_types.push((st_name.clone(), seg.ident.to_string()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut out = std::collections::HashMap::new();
+    for s in &direct_structs {
+        out.insert(s.clone(), NextCursorPath::Direct);
+    }
+    for (parent, meta_ty) in meta_field_types {
+        if direct_structs.contains(&meta_ty) {
+            out.insert(parent, NextCursorPath::ViaMeta);
+        }
+    }
+    out
+}
+
+fn response_struct_name(resp_ty: &proc_macro2::TokenStream) -> Option<String> {
+    let ty: syn::Type = syn::parse2(resp_ty.clone()).ok()?;
+    let syn::Type::Path(tp) = ty else {
+        return None;
+    };
+    tp.path.segments.last().map(|s| s.ident.to_string())
+}
+
 fn generate_tanstack_ops(ast: &syn::File) -> String {
     use quote::{format_ident, quote};
 
+    let next_cursor_map = collect_next_cursor_structs(ast);
     let mut items: Vec<proc_macro2::TokenStream> = Vec::new();
 
     for item in &ast.items {
@@ -391,6 +456,7 @@ fn generate_tanstack_ops(ast: &syn::File) -> String {
             let mut call_args = Vec::new();
             let mut key_parts = Vec::new();
             let mut all_optional = true;
+            let mut has_cursor_field = false;
             let mut supported = true;
 
             for input in &func.sig.inputs {
@@ -408,6 +474,9 @@ fn generate_tanstack_ops(ast: &syn::File) -> String {
                 };
                 if !is_opt {
                     all_optional = false;
+                }
+                if param_ident == "cursor" && owned_ty.to_string().contains("Cursor") {
+                    has_cursor_field = true;
                 }
                 fields.push(quote!(pub #param_ident: #owned_ty));
                 call_args.push(match pass {
@@ -483,6 +552,36 @@ fn generate_tanstack_ops(ast: &syn::File) -> String {
                         }
                     }
                 });
+
+                if has_cursor_field {
+                    if let Some(resp_name) = response_struct_name(&resp_ty) {
+                        if let Some(cursor_path) = next_cursor_map.get(&resp_name) {
+                            let next_cursor_expr = match cursor_path {
+                                NextCursorPath::Direct => quote! {
+                                    response.next_cursor.as_ref().map(|c| c.to_string())
+                                },
+                                NextCursorPath::ViaMeta => quote! {
+                                    response.meta.next_cursor.as_ref().map(|c| c.to_string())
+                                },
+                            };
+                            items.push(quote! {
+                                impl ::gpui_tanstack::OpenApiInfiniteQuery<crate::Client> for #struct_ident {
+                                    fn with_cursor(&self, cursor: Option<String>) -> Self {
+                                        let mut next = self.clone();
+                                        next.cursor = cursor.and_then(|c| {
+                                            <crate::types::Cursor as ::std::str::FromStr>::from_str(&c).ok()
+                                        });
+                                        next
+                                    }
+
+                                    fn next_cursor(response: &Self::Response) -> Option<String> {
+                                        #next_cursor_expr
+                                    }
+                                }
+                            });
+                        }
+                    }
+                }
             } else {
                 items.push(quote! {
                     #struct_def
