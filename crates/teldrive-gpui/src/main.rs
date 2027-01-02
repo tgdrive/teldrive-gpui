@@ -14,6 +14,7 @@ mod tasks_view;
 mod theme;
 mod thumbs;
 mod transfers;
+mod titlebar;
 mod views;
 
 use std::collections::{BTreeSet, HashMap};
@@ -1700,14 +1701,25 @@ impl Render for TeldriveApp {
         let effective_collapsed = is_desktop && self.sidebar_collapsed;
 
         if current_route == TeldriveRoute::Login {
+            let login_titlebar = titlebar::render_titlebar("Sign in", window, cx);
             return div()
                 .track_focus(&self.focus_handle)
                 .relative()
                 .size_full()
+                .flex()
+                .flex_col()
                 .font_family(FONT_SANS)
                 .bg(c.background)
                 .text_color(c.foreground)
-                .child(views::render_active_route(self, window, cx))
+                .when_some(login_titlebar, |d, bar| d.child(bar))
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(views::render_active_route(self, window, cx)),
+                )
                 .child(self.build_toaster(is_dark))
                 .into_any_element();
         }
@@ -5389,6 +5401,8 @@ impl Render for TeldriveApp {
         let preview_overlay = preview::render_preview_overlay(self, window, cx);
 
 
+        let app_titlebar = titlebar::render_titlebar(route_page_title(&current_route), window, cx);
+
         div()
             .track_focus(&self.focus_handle)
             .relative()
@@ -5397,7 +5411,7 @@ impl Render for TeldriveApp {
             .bg(c.background)
             .text_color(c.foreground)
             .flex()
-            .flex_row()
+            .flex_col()
             .on_action(cx.listener(Self::on_focus_search))
             .on_action(cx.listener(Self::on_navigate_up))
             .on_action(cx.listener(|this, _: &DismissOverlay, window, cx| {
@@ -5489,20 +5503,31 @@ impl Render for TeldriveApp {
                     transfers::start_upload_paths(this, list, parent_id, cx);
                 }
             }))
-            .when_some(desktop_sidebar_opt, |root, sb| root.child(sb))
+            .when_some(app_titlebar, |root, bar| root.child(bar))
             .child(
                 div()
                     .relative()
                     .flex_1()
-                    .min_w_0()
-                    .h_full()
+                    .min_h_0()
+                    .w_full()
                     .flex()
-                    .flex_col()
+                    .flex_row()
                     .overflow_hidden()
-                    .child(topbar)
-                    .child(main_outlet)
-                    .when_some(selection_toolbar, |d, bar| d.child(bar))
-                    .when_some(clipboard_bar, |d, bar| d.child(bar)),
+                    .when_some(desktop_sidebar_opt, |row, sb| row.child(sb))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .overflow_hidden()
+                            .child(topbar)
+                            .child(main_outlet)
+                            .when_some(selection_toolbar, |d, bar| d.child(bar))
+                            .when_some(clipboard_bar, |d, bar| d.child(bar)),
+                    ),
             )
             .when_some(mobile_drawer, |d, m| d.child(m))
             .when_some(modal_el, |d, m| d.child(m))
@@ -5592,7 +5617,8 @@ fn main() {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Teldrive".into()),
-                    ..Default::default()
+                    appears_transparent: true,
+                    traffic_light_position: Some(gpui::point(px(12.0), px(10.0))),
                 }),
                 ..Default::default()
             };
