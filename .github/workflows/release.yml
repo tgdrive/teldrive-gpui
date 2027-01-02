@@ -15,42 +15,32 @@ env:
 
 jobs:
   build:
-    name: Build (${{ matrix.asset_os }}-${{ matrix.asset_arch }})
+    name: Build (${{ matrix.label }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
+          - label: linux-x86_64
+            os: ubuntu-22.04
+            targets: x86_64-unknown-linux-gnu
             asset_os: linux
-            asset_arch: x86_64
-            archive: tar.gz
-          - os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
+          - label: linux-aarch64
+            os: ubuntu-22.04-arm
+            targets: aarch64-unknown-linux-gnu
             asset_os: linux
-            asset_arch: aarch64
-            archive: tar.gz
-          - os: macos-latest
-            target: aarch64-apple-darwin
+          - label: macos-all
+            os: macos-latest
+            targets: aarch64-apple-darwin,x86_64-apple-darwin
             asset_os: macos
-            asset_arch: aarch64
-            archive: tar.gz
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            asset_os: macos
-            asset_arch: x86_64
-            archive: tar.gz
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
+          - label: windows-x86_64
+            os: windows-latest
+            targets: x86_64-pc-windows-msvc
             asset_os: windows
-            asset_arch: x86_64
-            archive: zip
-          - os: windows-11-arm
-            target: aarch64-pc-windows-msvc
+          - label: windows-aarch64
+            os: windows-11-arm
+            targets: aarch64-pc-windows-msvc
             asset_os: windows
-            asset_arch: aarch64
-            archive: zip
 
     steps:
       - uses: actions/checkout@v4
@@ -74,44 +64,54 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.targets }}
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: release-${{ matrix.target }}
+          key: release-${{ matrix.label }}
 
-      - name: Build release binary
-        run: cargo build --release --package teldrive-gpui --target ${{ matrix.target }}
-
-      - name: Package (Unix)
+      - name: Build and package (Unix)
         if: runner.os != 'Windows'
         shell: bash
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME}"
-          name="teldrive-gpui-${version}-${{ matrix.asset_os }}-${{ matrix.asset_arch }}"
-          mkdir -p "dist/${name}"
-          cp "target/${{ matrix.target }}/release/teldrive-gpui" "dist/${name}/"
-          cp LICENSE "dist/${name}/" 2>/dev/null || true
-          tar -C dist -czf "dist/${name}.tar.gz" "${name}"
-          rm -rf "dist/${name}"
+          mkdir -p dist
+          IFS=',' read -ra TARGETS <<< "${{ matrix.targets }}"
+          for target in "${TARGETS[@]}"; do
+            cargo build --release --package teldrive-gpui --target "$target"
+            arch="${target%%-*}"
+            name="teldrive-gpui-${version}-${{ matrix.asset_os }}-${arch}"
+            mkdir -p "dist/${name}"
+            cp "target/${target}/release/teldrive-gpui" "dist/${name}/"
+            cp LICENSE "dist/${name}/" 2>/dev/null || true
+            tar -C dist -czf "dist/${name}.tar.gz" "${name}"
+            rm -rf "dist/${name}"
+          done
 
-      - name: Package (Windows)
+      - name: Build and package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           $version = $env:GITHUB_REF_NAME
-          $name = "teldrive-gpui-$version-${{ matrix.asset_os }}-${{ matrix.asset_arch }}"
-          $stage = "dist\$name"
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item "target\${{ matrix.target }}\release\teldrive-gpui.exe" "$stage\"
-          if (Test-Path LICENSE) { Copy-Item LICENSE "$stage\" }
-          Compress-Archive -Path "$stage\*" -DestinationPath "dist\$name.zip" -Force
-          Remove-Item -Recurse -Force $stage
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          foreach ($target in "${{ matrix.targets }}".Split(',')) {
+            cargo build --release --package teldrive-gpui --target $target
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $arch = $target.Split('-')[0]
+            $name = "teldrive-gpui-$version-${{ matrix.asset_os }}-$arch"
+            $stage = "dist\$name"
+            New-Item -ItemType Directory -Force -Path $stage | Out-Null
+            Copy-Item "target\$target\release\teldrive-gpui.exe" "$stage\"
+            if (Test-Path LICENSE) { Copy-Item LICENSE "$stage\" }
+            Compress-Archive -Path "$stage\*" -DestinationPath "dist\$name.zip" -Force
+            Remove-Item -Recurse -Force $stage
+          }
 
       - uses: actions/upload-artifact@v4
         with:
-          name: teldrive-gpui-${{ matrix.asset_os }}-${{ matrix.asset_arch }}
+          name: teldrive-gpui-${{ matrix.label }}
           path: dist/*
           if-no-files-found: error
 
