@@ -1176,7 +1176,6 @@ pub fn render_preview_overlay(
         }
     };
 
-    let video_gpu = preview.video.uses_gpu_subsurface();
     let video_gpu_ready = preview.video.is_gpu_surface_ready();
     let overlay_header_in_fs = is_fullscreen && item.kind == ViewerKind::Video;
     let show_overlay_header = overlay_header_in_fs && preview.video.controls_visible();
@@ -1186,11 +1185,6 @@ pub fn render_preview_overlay(
         .relative()
         .track_focus(&app.preview_focus_handle)
         .size_full()
-        .when(!is_fullscreen && !video_gpu, |d| {
-            d.rounded(px(16.0))
-                .border_1()
-                .border_color(header_border)
-        })
         .bg(if video_gpu_ready {
             gpui::transparent_black()
         } else {
@@ -1233,7 +1227,6 @@ pub fn render_preview_overlay(
                 } else {
                     backdrop_bg
                 })
-                .when(!is_fullscreen && !video_gpu, |d| d.p(px(24.0)))
                 .flex()
                 .items_center()
                 .justify_center()
