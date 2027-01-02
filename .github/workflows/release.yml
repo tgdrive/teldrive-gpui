@@ -81,7 +81,7 @@ jobs:
           key: release-${{ matrix.target }}
 
       - name: Build release binary
-        run: cargo build --release --locked --package teldrive-gpui --target ${{ matrix.target }}
+        run: cargo build --release --package teldrive-gpui --target ${{ matrix.target }}
 
       - name: Package (Unix)
         if: runner.os != 'Windows'
