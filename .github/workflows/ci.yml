@@ -13,6 +13,13 @@ on:
       - '**/*.md'
       - '.github/workflows/release.yml'
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
 jobs:
   check:
     name: Check (${{ matrix.os }})
@@ -44,6 +51,30 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-${{ matrix.os }}
 
       - name: Cargo check
         run: cargo check --workspace --all-targets
+
+  cleanup-caches:
+    name: Prune old CI caches
+    needs: check
+    if: always() && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Keep only the latest cache per OS on main
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          for os_tag in Linux Darwin Windows_NT; do
+            ids=$(gh api --paginate "repos/${{ github.repository }}/actions/caches?ref=refs/heads/main" \
+              --jq "[.actions_caches[] | select(.key | contains(\"${os_tag}\"))] | sort_by(.created_at) | reverse | .[1:] | .[].id")
+            for id in $ids; do
+              echo "Deleting superseded ${os_tag} cache id=${id}"
+              gh api -X DELETE "repos/${{ github.repository }}/actions/caches/${id}" || true
+            done
+          done
