@@ -66,11 +66,6 @@ jobs:
         with:
           targets: ${{ matrix.targets }}
 
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: release-${{ matrix.label }}
-          cache-on-failure: true
-
       - name: Install Zig (Linux GLIBC 2.35 pinning)
         if: runner.os == 'Linux'
         uses: mlugg/setup-zig@v2
