@@ -13,8 +13,10 @@
 use gpui::{
     AnyElement, App, Decorations, Hsla, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement, StatefulInteractiveElement as _, Styled, Window, WindowControlArea, div,
-    px,
+    prelude::FluentBuilder as _, px,
 };
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+use gpui::{CursorStyle, ResizeEdge};
 use heroui_components::ActiveHeroTheme as _;
 
 use crate::theme;
@@ -74,10 +76,20 @@ pub fn render_titlebar(route_title: &str, window: &Window, cx: &App) -> Option<A
         .items_center()
         .justify_between()
         .window_control_area(WindowControlArea::Drag)
-        .on_mouse_down(MouseButton::Left, |ev, window, _cx| {
-            if ev.click_count == 2 {
-                window.zoom_window();
-            }
+        .when(!is_windows, |d| {
+            d.on_mouse_down(MouseButton::Left, |ev, window, _cx| {
+                if ev.click_count == 2 {
+                    #[cfg(target_os = "macos")]
+                    window.titlebar_double_click();
+                    #[cfg(not(target_os = "macos"))]
+                    window.zoom_window();
+                }
+            })
+        })
+        .when(!is_macos && !is_windows, |d| {
+            d.on_mouse_down(MouseButton::Right, |ev, window, _cx| {
+                window.show_window_menu(ev.position);
+            })
         });
 
     // Left / draggable title region
@@ -123,7 +135,9 @@ pub fn render_titlebar(route_title: &str, window: &Window, cx: &App) -> Option<A
                     .cursor_pointer()
                     .window_control_area(WindowControlArea::Min)
                     .hover(move |s| s.bg(hover_bg))
-                    .on_click(|_, window, _cx| {
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(|_, window, cx| {
+                        cx.stop_propagation();
                         window.minimize_window();
                     })
                     .child(div().w(px(10.0)).h(px(1.25)).bg(fg)),
@@ -142,8 +156,12 @@ pub fn render_titlebar(route_title: &str, window: &Window, cx: &App) -> Option<A
                     .cursor_pointer()
                     .window_control_area(WindowControlArea::Max)
                     .hover(move |s| s.bg(hover_bg))
-                    .on_click(|_, window, _cx| {
-                        window.zoom_window();
+                    .when(!is_windows, |d| {
+                        d.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(|_, window, cx| {
+                                cx.stop_propagation();
+                                window.zoom_window();
+                            })
                     })
                     .child(if is_maximized {
                         // Restore icon (overlapping squares)
@@ -195,7 +213,9 @@ pub fn render_titlebar(route_title: &str, window: &Window, cx: &App) -> Option<A
                 .window_control_area(WindowControlArea::Close)
                 .text_color(fg)
                 .hover(move |s| s.bg(close_hover_bg).text_color(close_hover_fg))
-                .on_click(|_, window, _cx| {
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(|_, window, cx| {
+                    cx.stop_propagation();
                     window.remove_window();
                 })
                 .child(div().text_size(px(13.0)).line_height(px(13.0)).child("×")),
@@ -205,4 +225,102 @@ pub fn render_titlebar(route_title: &str, window: &Window, cx: &App) -> Option<A
     }
 
     Some(bar.into_any_element())
+}
+
+/// Renders invisible edge and corner drag-resize strips on Linux/BSD when
+/// client-side decorations (`Decorations::Client`) are active. Returns `None`
+/// on macOS, Windows, fullscreen/maximized windows, or server-decorated/tiling
+/// compositors (such as Niri).
+pub fn render_resize_handles(window: &Window) -> Option<AnyElement> {
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    {
+        let _ = window;
+        None
+    }
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        if window.is_fullscreen()
+            || window.is_maximized()
+            || !matches!(window.window_decorations(), Decorations::Client { .. })
+        {
+            return None;
+        }
+        let edge_px = px(5.0);
+        let corner_px = px(10.0);
+
+        let handle = |edge: ResizeEdge, cursor: CursorStyle| {
+            div()
+                .absolute()
+                .cursor(cursor)
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    cx.stop_propagation();
+                    window.start_window_resize(edge);
+                })
+        };
+
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                // Edges
+                .child(
+                    handle(ResizeEdge::Top, CursorStyle::ResizeUpDown)
+                        .top_0()
+                        .left(corner_px)
+                        .right(corner_px)
+                        .h(edge_px),
+                )
+                .child(
+                    handle(ResizeEdge::Bottom, CursorStyle::ResizeUpDown)
+                        .bottom_0()
+                        .left(corner_px)
+                        .right(corner_px)
+                        .h(edge_px),
+                )
+                .child(
+                    handle(ResizeEdge::Left, CursorStyle::ResizeLeftRight)
+                        .left_0()
+                        .top(corner_px)
+                        .bottom(corner_px)
+                        .w(edge_px),
+                )
+                .child(
+                    handle(ResizeEdge::Right, CursorStyle::ResizeLeftRight)
+                        .right_0()
+                        .top(corner_px)
+                        .bottom(corner_px)
+                        .w(edge_px),
+                )
+                // Corners
+                .child(
+                    handle(ResizeEdge::TopLeft, CursorStyle::ResizeUpLeftDownRight)
+                        .top_0()
+                        .left_0()
+                        .w(corner_px)
+                        .h(corner_px),
+                )
+                .child(
+                    handle(ResizeEdge::TopRight, CursorStyle::ResizeUpRightDownLeft)
+                        .top_0()
+                        .right_0()
+                        .w(corner_px)
+                        .h(corner_px),
+                )
+                .child(
+                    handle(ResizeEdge::BottomLeft, CursorStyle::ResizeUpRightDownLeft)
+                        .bottom_0()
+                        .left_0()
+                        .w(corner_px)
+                        .h(corner_px),
+                )
+                .child(
+                    handle(ResizeEdge::BottomRight, CursorStyle::ResizeUpLeftDownRight)
+                        .bottom_0()
+                        .right_0()
+                        .w(corner_px)
+                        .h(corner_px),
+                )
+                .into_any_element(),
+        )
+    }
 }

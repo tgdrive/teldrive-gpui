@@ -2,6 +2,7 @@
 //! exact Teldrive OKLCH theme tokens (`theme.rs`), embedded Gravity UI / Icon Park SVGs
 //! + Geist font (`assets.rs`), OpenAPI 3.0 codegen (`teldrive-api` via Progenitor),
 //! and TanStack Router + Query runtime semantics (`gpui-tanstack`).
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod assets;
 mod format;
@@ -27,6 +28,8 @@ use gpui::{
     TaskExt as _, TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div,
     prelude::FluentBuilder as _, px, size,
 };
+#[cfg(target_os = "macos")]
+use gpui::{Menu, MenuItem};
 use gpui_base::{Scrollbar, ScrollbarMode};
 use gpui_tanstack::{QueryClient, RouteTransition, Router};
 use heroui_components::{
@@ -52,7 +55,21 @@ use crate::router::{
     FilesSearch, SearchParams, SettingsTab, SharedBrowseParams, TaskSearch, TeldriveRoute,
 };
 
-actions!(teldrive, [FocusSearch, NavigateUp, DismissOverlay]);
+actions!(
+    teldrive,
+    [
+        FocusSearch,
+        NavigateUp,
+        DismissOverlay,
+        Quit,
+        Hide,
+        HideOthers,
+        ShowAll,
+        CloseWindow,
+        MinimizeWindow,
+        ZoomWindow,
+    ]
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoginMethod {
@@ -1720,7 +1737,11 @@ impl Render for TeldriveApp {
                         .w_full()
                         .child(views::render_active_route(self, window, cx)),
                 )
+                .on_action(|_: &CloseWindow, window, _cx| window.remove_window())
+                .on_action(|_: &MinimizeWindow, window, _cx| window.minimize_window())
+                .on_action(|_: &ZoomWindow, window, _cx| window.zoom_window())
                 .child(self.build_toaster(is_dark))
+                .when_some(titlebar::render_resize_handles(window), |d, h| d.child(h))
                 .into_any_element();
         }
 
@@ -5419,6 +5440,9 @@ impl Render for TeldriveApp {
                     this.dismiss_top_overlay(window, cx);
                 }
             }))
+            .on_action(|_: &CloseWindow, window, _cx| window.remove_window())
+            .on_action(|_: &MinimizeWindow, window, _cx| window.minimize_window())
+            .on_action(|_: &ZoomWindow, window, _cx| window.zoom_window())
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if preview::handle_preview_key_down(this, event, window, cx) {
                     return;
@@ -5536,6 +5560,7 @@ impl Render for TeldriveApp {
                 d.child(shelf)
             })
             .child(toaster_el)
+            .when_some(titlebar::render_resize_handles(window), |d, h| d.child(h))
             .into_any_element()
     }
 }
@@ -5561,7 +5586,10 @@ fn toolbar_icon_btn(
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
+    // Filter out `-psn_*` process serial number arguments injected by macOS Finder launches.
+    let args: Vec<String> = std::env::args()
+        .filter(|a| !a.starts_with("-psn_"))
+        .collect();
     let saved_prefs = prefs::load();
     let cli_dark = args.iter().any(|a| a == "--dark");
     let cli_light = args.iter().any(|a| a == "--light");
@@ -5600,14 +5628,60 @@ fn main() {
             // Apply Teldrive's exact OKLCH theme overrides (`globals.css`) on top of HeroUI v3.
             theme::apply_teldrive_theme(start_dark, cx);
 
-            cx.bind_keys([
+            cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
+            #[cfg(target_os = "macos")]
+            {
+                cx.on_action(|_: &Hide, cx: &mut App| cx.hide());
+                cx.on_action(|_: &HideOthers, cx: &mut App| cx.hide_other_apps());
+                cx.on_action(|_: &ShowAll, cx: &mut App| cx.unhide_other_apps());
+            }
+
+            let mut bindings = vec![
                 KeyBinding::new(
                     if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" },
                     FocusSearch,
                     None,
                 ),
+                KeyBinding::new(
+                    if cfg!(target_os = "macos") { "cmd-q" } else { "ctrl-q" },
+                    Quit,
+                    None,
+                ),
                 KeyBinding::new("alt-up", NavigateUp, None),
                 KeyBinding::new("escape", DismissOverlay, None),
+            ];
+            if cfg!(target_os = "macos") {
+                bindings.extend([
+                    KeyBinding::new("cmd-h", Hide, None),
+                    KeyBinding::new("cmd-alt-h", HideOthers, None),
+                    KeyBinding::new("cmd-w", CloseWindow, None),
+                    KeyBinding::new("cmd-m", MinimizeWindow, None),
+                ]);
+            }
+            cx.bind_keys(bindings);
+
+            #[cfg(target_os = "macos")]
+            cx.set_menus(vec![
+                Menu {
+                    name: "Teldrive".into(),
+                    disabled: false,
+                    items: vec![
+                        MenuItem::action("Hide Teldrive", Hide),
+                        MenuItem::action("Hide Others", HideOthers),
+                        MenuItem::action("Show All", ShowAll),
+                        MenuItem::separator(),
+                        MenuItem::action("Quit Teldrive", Quit),
+                    ],
+                },
+                Menu {
+                    name: "Window".into(),
+                    disabled: false,
+                    items: vec![
+                        MenuItem::action("Close Window", CloseWindow),
+                        MenuItem::action("Minimize", MinimizeWindow),
+                        MenuItem::action("Zoom", ZoomWindow),
+                    ],
+                },
             ]);
 
             let (win_w, win_h) = args
@@ -5619,6 +5693,8 @@ fn main() {
             let bounds = Bounds::centered(None, size(px(win_w), px(win_h)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(640.0), px(480.0))),
+                app_id: Some("io.github.tgdrive.teldrive".into()),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Teldrive".into()),
                     appears_transparent: true,
