@@ -7,9 +7,11 @@ use std::sync::Arc;
 
 use chrono::{Duration as ChronoDuration, NaiveDate, Utc};
 use gpui::{Context, Image, ImageFormat};
-use gpui_tanstack::{QueryClient, QueryError, QueryKey, QueryOptions, QuerySnapshot};
+use gpui_tanstack::{
+    OpenApiQuery as _, QueryClient, QueryError, QueryKey, QueryOptions, QuerySnapshot,
+};
 use teldrive_api::{
-    ApiError, TeldriveApi,
+    ApiError, TeldriveApi, ops,
     types::{
         AdminUserSummary, ApiKeySummary, BookmarkFilesRequest, BotCreateRequest, BotSummary,
         ChannelCreateRequest, ChannelCreateRequestName, ChannelHealth, ChannelSummary,
@@ -42,12 +44,14 @@ pub fn api_err(e: ApiError) -> QueryError {
 }
 
 pub mod keys {
-    use gpui_tanstack::QueryKey;
-    use teldrive_api::types::JobState;
+    use std::num::NonZeroU32;
+
+    use gpui_tanstack::{OpenApiQuery as _, QueryKey};
+    use teldrive_api::{ops, types::JobState};
     use uuid::Uuid;
 
     pub fn me() -> QueryKey {
-        QueryKey::new(["me"])
+        ops::GetCurrentUser.query_key()
     }
 
     pub fn me_photo() -> QueryKey {
@@ -67,68 +71,79 @@ pub mod keys {
     }
 
     pub fn shared() -> QueryKey {
-        QueryKey::new(["shared"])
+        ops::ListShared.query_key()
     }
 
     pub fn shared_with_me() -> QueryKey {
-        QueryKey::new(["shared-with-me"])
+        ops::ListSharedWithMe.query_key()
     }
 
     pub fn storage_stats() -> QueryKey {
-        QueryKey::new(["get", "/v1/storage/stats"])
+        ops::GetStorageStats.query_key()
     }
 
     pub fn jobs(status: JobState) -> QueryKey {
-        QueryKey::new(["get", "/v1/jobs", &format!("{status:?}")])
+        ops::ListJobs {
+            limit: NonZeroU32::new(50),
+            status: Some(status),
+            ..Default::default()
+        }
+        .query_key()
     }
 
     pub fn job_detail(job_id: &str) -> QueryKey {
-        QueryKey::new(["get", "/v1/jobs/{jobId}", job_id])
+        ops::GetJob {
+            job_id: job_id.to_string(),
+        }
+        .query_key()
     }
 
     pub fn job_statistics() -> QueryKey {
-        QueryKey::new(["get", "/v1/jobs/statistics"])
+        ops::GetJobStatistics.query_key()
     }
 
     pub fn job_queues() -> QueryKey {
-        QueryKey::new(["get", "/v1/jobs/queues"])
+        ops::ListJobQueues.query_key()
     }
 
     pub fn channels() -> QueryKey {
-        QueryKey::new(["channels"])
+        ops::ListChannels {
+            cursor: None,
+            limit: NonZeroU32::new(50),
+        }
+        .query_key()
     }
 
     pub fn bots() -> QueryKey {
-        QueryKey::new(["bots"])
+        ops::ListBots {
+            cursor: None,
+            limit: NonZeroU32::new(50),
+        }
+        .query_key()
     }
 
     pub fn sessions() -> QueryKey {
-        QueryKey::new(["sessions"])
+        ops::ListSessions {
+            cursor: None,
+            limit: NonZeroU32::new(50),
+        }
+        .query_key()
     }
 
     pub fn api_keys() -> QueryKey {
-        QueryKey::new(["api-keys"])
+        ops::ListApiKeys {
+            cursor: None,
+            limit: NonZeroU32::new(50),
+        }
+        .query_key()
     }
 
     pub fn periodic_jobs() -> QueryKey {
-        QueryKey::new(["periodic-jobs"])
-    }
-
-    pub fn periodic_job_catalog() -> QueryKey {
-        QueryKey::new(["periodic-jobs", "catalog"])
+        ops::ListPeriodicJobs.query_key()
     }
 
     pub fn admin_users() -> QueryKey {
-        QueryKey::new(["admin-users"])
-    }
-
-    pub fn file_shares(file_id: Uuid) -> QueryKey {
-        QueryKey::new(["file-shares", &file_id.to_string()])
-    }
-
-    #[allow(dead_code)]
-    pub fn file_grants(file_id: Uuid) -> QueryKey {
-        QueryKey::new(["file-grants", &file_id.to_string()])
+        ops::ListAdminUsers::default().query_key()
     }
 
     pub fn shared_folder(parent_id: Uuid) -> QueryKey {
@@ -141,17 +156,10 @@ pub fn ensure_me(
     api: TeldriveApi,
     cx: &mut Context<QueryClient>,
 ) -> QuerySnapshot<UserProfile> {
-    qc.ensure_query(
-        keys::me(),
+    qc.ensure_api(
+        &api,
+        ops::GetCurrentUser,
         QueryOptions::default().stale_secs(60).max_retries(1),
-        move || {
-            let api = api.clone();
-            async move {
-                api.call_with_refresh(|client| async move { client.get_current_user().await })
-                    .await
-                    .map_err(api_err)
-            }
-        },
         cx,
     )
 }
@@ -622,19 +630,10 @@ pub fn ensure_admin_users(
     api: TeldriveApi,
     cx: &mut Context<QueryClient>,
 ) -> QuerySnapshot<Vec<AdminUserSummary>> {
-    qc.ensure_query(
-        keys::admin_users(),
+    qc.ensure_api(
+        &api,
+        ops::ListAdminUsers::default(),
         QueryOptions::default().stale_secs(30),
-        move || {
-            let api = api.clone();
-            async move {
-                api.call_with_refresh(|client| async move {
-                    client.list_admin_users(None).await
-                })
-                .await
-                .map_err(api_err)
-            }
-        },
         cx,
     )
 }
@@ -645,19 +644,14 @@ pub fn ensure_file_shares(
     file_id: Uuid,
     cx: &mut Context<QueryClient>,
 ) -> QuerySnapshot<ListFileSharesResponse> {
-    qc.ensure_query(
-        keys::file_shares(file_id),
-        QueryOptions::default().stale_secs(15),
-        move || {
-            let api = api.clone();
-            async move {
-                api.call_with_refresh(|client| async move {
-                    client.list_file_shares(&file_id, None, NonZeroU32::new(50)).await
-                })
-                .await
-                .map_err(api_err)
-            }
+    qc.ensure_api(
+        &api,
+        ops::ListFileShares {
+            file_id,
+            cursor: None,
+            limit: NonZeroU32::new(50),
         },
+        QueryOptions::default().stale_secs(15),
         cx,
     )
 }
@@ -669,19 +663,10 @@ pub fn ensure_file_grants(
     file_id: Uuid,
     cx: &mut Context<QueryClient>,
 ) -> QuerySnapshot<Vec<FileAccessGrantSummary>> {
-    qc.ensure_query(
-        keys::file_grants(file_id),
+    qc.ensure_api(
+        &api,
+        ops::ListFileAccessGrants { file_id },
         QueryOptions::default().stale_secs(15),
-        move || {
-            let api = api.clone();
-            async move {
-                api.call_with_refresh(|client| async move {
-                    client.list_file_access_grants(&file_id).await
-                })
-                .await
-                .map_err(api_err)
-            }
-        },
         cx,
     )
 }
@@ -691,19 +676,7 @@ pub fn ensure_shared(
     api: TeldriveApi,
     cx: &mut Context<QueryClient>,
 ) -> QuerySnapshot<Vec<FileEntry>> {
-    qc.ensure_query(
-        keys::shared(),
-        QueryOptions::default(),
-        move || {
-            let api = api.clone();
-            async move {
-                api.call_with_refresh(|client| async move { client.list_shared().await })
-                    .await
-                    .map_err(api_err)
-            }
-        },
-        cx,
-    )
+    qc.ensure_api(&api, ops::ListShared, QueryOptions::default(), cx)
 }
 
 pub fn ensure_shared_with_me(
@@ -711,19 +684,7 @@ pub fn ensure_shared_with_me(
     api: TeldriveApi,
     cx: &mut Context<QueryClient>,
 ) -> QuerySnapshot<Vec<SharedWithMeEntry>> {
-    qc.ensure_query(
-        keys::shared_with_me(),
-        QueryOptions::default(),
-        move || {
-            let api = api.clone();
-            async move {
-                api.call_with_refresh(|client| async move { client.list_shared_with_me().await })
-                    .await
-                    .map_err(api_err)
-            }
-        },
-        cx,
-    )
+    qc.ensure_api(&api, ops::ListSharedWithMe, QueryOptions::default(), cx)
 }
 
 pub fn ensure_storage_stats(
@@ -731,17 +692,10 @@ pub fn ensure_storage_stats(
     api: TeldriveApi,
     cx: &mut Context<QueryClient>,
 ) -> QuerySnapshot<StorageDashboard> {
-    qc.ensure_query(
-        keys::storage_stats(),
+    qc.ensure_api(
+        &api,
+        ops::GetStorageStats,
         QueryOptions::default().stale_secs(30),
-        move || {
-            let api = api.clone();
-            async move {
-                api.call_with_refresh(|client| async move { client.get_storage_stats().await })
-                    .await
-                    .map_err(api_err)
-            }
-        },
         cx,
     )
 }
@@ -752,21 +706,14 @@ pub fn ensure_jobs(
     status: JobState,
     cx: &mut Context<QueryClient>,
 ) -> QuerySnapshot<JobPage> {
-    qc.ensure_query(
-        keys::jobs(status),
-        QueryOptions::default().stale_secs(5),
-        move || {
-            let api = api.clone();
-            async move {
-                api.call_with_refresh(|client| async move {
-                    client
-                        .list_jobs(None, NonZeroU32::new(50), None, Some(status), None)
-                        .await
-                })
-                .await
-                .map_err(api_err)
-            }
+    qc.ensure_api(
+        &api,
+        ops::ListJobs {
+            limit: NonZeroU32::new(50),
+            status: Some(status),
+            ..Default::default()
         },
+        QueryOptions::default().stale_secs(5),
         cx,
     )
 }
@@ -776,17 +723,10 @@ pub fn ensure_job_stats(
     api: TeldriveApi,
     cx: &mut Context<QueryClient>,
 ) -> QuerySnapshot<JobStatistics> {
-    qc.ensure_query(
-        keys::job_statistics(),
+    qc.ensure_api(
+        &api,
+        ops::GetJobStatistics,
         QueryOptions::default().stale_secs(5),
-        move || {
-            let api = api.clone();
-            async move {
-                api.call_with_refresh(|client| async move { client.get_job_statistics().await })
-                    .await
-                    .map_err(api_err)
-            }
-        },
         cx,
     )
 }
@@ -796,17 +736,10 @@ pub fn ensure_job_queues(
     api: TeldriveApi,
     cx: &mut Context<QueryClient>,
 ) -> QuerySnapshot<JobQueueList> {
-    qc.ensure_query(
-        keys::job_queues(),
+    qc.ensure_api(
+        &api,
+        ops::ListJobQueues,
         QueryOptions::default().stale_secs(10),
-        move || {
-            let api = api.clone();
-            async move {
-                api.call_with_refresh(|client| async move { client.list_job_queues().await })
-                    .await
-                    .map_err(api_err)
-            }
-        },
         cx,
     )
 }
@@ -817,23 +750,12 @@ pub fn ensure_job_detail(
     job_id: &str,
     cx: &mut Context<QueryClient>,
 ) -> QuerySnapshot<Job> {
-    let key = keys::job_detail(job_id);
-    let id = job_id.to_string();
-    qc.ensure_query(
-        key,
-        QueryOptions::default().stale_secs(5),
-        move || {
-            let api = api.clone();
-            let id = id.clone();
-            async move {
-                api.call_with_refresh(|client| {
-                    let id = id.clone();
-                    async move { client.get_job(&id).await }
-                })
-                .await
-                .map_err(api_err)
-            }
+    qc.ensure_api(
+        &api,
+        ops::GetJob {
+            job_id: job_id.to_string(),
         },
+        QueryOptions::default().stale_secs(5),
         cx,
     )
 }
@@ -843,19 +765,13 @@ pub fn ensure_channels(
     api: TeldriveApi,
     cx: &mut Context<QueryClient>,
 ) -> QuerySnapshot<ListChannelsResponse> {
-    qc.ensure_query(
-        keys::channels(),
-        QueryOptions::default(),
-        move || {
-            let api = api.clone();
-            async move {
-                api.call_with_refresh(|client| async move {
-                    client.list_channels(None, NonZeroU32::new(50)).await
-                })
-                .await
-                .map_err(api_err)
-            }
+    qc.ensure_api(
+        &api,
+        ops::ListChannels {
+            cursor: None,
+            limit: NonZeroU32::new(50),
         },
+        QueryOptions::default(),
         cx,
     )
 }
@@ -865,19 +781,13 @@ pub fn ensure_bots(
     api: TeldriveApi,
     cx: &mut Context<QueryClient>,
 ) -> QuerySnapshot<ListBotsResponse> {
-    qc.ensure_query(
-        keys::bots(),
-        QueryOptions::default(),
-        move || {
-            let api = api.clone();
-            async move {
-                api.call_with_refresh(|client| async move {
-                    client.list_bots(None, NonZeroU32::new(50)).await
-                })
-                .await
-                .map_err(api_err)
-            }
+    qc.ensure_api(
+        &api,
+        ops::ListBots {
+            cursor: None,
+            limit: NonZeroU32::new(50),
         },
+        QueryOptions::default(),
         cx,
     )
 }
@@ -887,19 +797,13 @@ pub fn ensure_sessions(
     api: TeldriveApi,
     cx: &mut Context<QueryClient>,
 ) -> QuerySnapshot<ListSessionsResponse> {
-    qc.ensure_query(
-        keys::sessions(),
-        QueryOptions::default(),
-        move || {
-            let api = api.clone();
-            async move {
-                api.call_with_refresh(|client| async move {
-                    client.list_sessions(None, NonZeroU32::new(50)).await
-                })
-                .await
-                .map_err(api_err)
-            }
+    qc.ensure_api(
+        &api,
+        ops::ListSessions {
+            cursor: None,
+            limit: NonZeroU32::new(50),
         },
+        QueryOptions::default(),
         cx,
     )
 }
@@ -909,19 +813,13 @@ pub fn ensure_api_keys(
     api: TeldriveApi,
     cx: &mut Context<QueryClient>,
 ) -> QuerySnapshot<ListApiKeysResponse> {
-    qc.ensure_query(
-        keys::api_keys(),
-        QueryOptions::default(),
-        move || {
-            let api = api.clone();
-            async move {
-                api.call_with_refresh(|client| async move {
-                    client.list_api_keys(None, NonZeroU32::new(50)).await
-                })
-                .await
-                .map_err(api_err)
-            }
+    qc.ensure_api(
+        &api,
+        ops::ListApiKeys {
+            cursor: None,
+            limit: NonZeroU32::new(50),
         },
+        QueryOptions::default(),
         cx,
     )
 }
@@ -931,19 +829,7 @@ pub fn ensure_periodic_jobs(
     api: TeldriveApi,
     cx: &mut Context<QueryClient>,
 ) -> QuerySnapshot<PeriodicJobList> {
-    qc.ensure_query(
-        keys::periodic_jobs(),
-        QueryOptions::default(),
-        move || {
-            let api = api.clone();
-            async move {
-                api.call_with_refresh(|client| async move { client.list_periodic_jobs().await })
-                    .await
-                    .map_err(api_err)
-            }
-        },
-        cx,
-    )
+    qc.ensure_api(&api, ops::ListPeriodicJobs, QueryOptions::default(), cx)
 }
 
 pub fn ensure_periodic_job_catalog(
@@ -951,19 +837,10 @@ pub fn ensure_periodic_job_catalog(
     api: TeldriveApi,
     cx: &mut Context<QueryClient>,
 ) -> QuerySnapshot<PeriodicJobCatalog> {
-    qc.ensure_query(
-        keys::periodic_job_catalog(),
+    qc.ensure_api(
+        &api,
+        ops::GetPeriodicJobCatalog,
         QueryOptions::default(),
-        move || {
-            let api = api.clone();
-            async move {
-                api.call_with_refresh(|client| async move {
-                    client.get_periodic_job_catalog().await
-                })
-                .await
-                .map_err(api_err)
-            }
-        },
         cx,
     )
 }
@@ -1074,7 +951,7 @@ pub fn mutate_create_folder(
     );
 }
 
-/// Mutation: move a file to trash via generated `trash_file` + invalidate `["files"]`.
+/// Mutation: move a file to trash via generated `TrashFile` + invalidate `["files"]`.
 #[allow(dead_code)]
 pub fn mutate_trash_file(
     qc: &mut QueryClient,
@@ -1082,50 +959,28 @@ pub fn mutate_trash_file(
     file_id: Uuid,
     cx: &mut Context<QueryClient>,
 ) {
-    qc.run_mutation(
-        "trash_file",
-        async move {
-            api.call_with_refresh(|client| async move { client.trash_file(&file_id).await })
-                .await
-                .map(|_| ())
-                .map_err(api_err)
-        },
-        |res, qc, cx| {
-            if res.is_ok() {
-                qc.invalidate_prefix(&["files"], cx);
-            }
-        },
-        cx,
-    );
+    qc.mutate_api(&api, ops::TrashFile { file_id }, &[&["files"]], cx);
 }
 
-/// Mutation: restore a trashed file via generated `restore_file`.
+/// Mutation: restore a trashed file via generated `RestoreFile`.
 pub fn mutate_restore_file(
     qc: &mut QueryClient,
     api: TeldriveApi,
     file_id: Uuid,
     cx: &mut Context<QueryClient>,
 ) {
-    qc.run_mutation(
-        "restore_file",
-        async move {
-            let idem = Uuid::new_v4();
-            api.call_with_refresh(|client| async move {
-                client.restore_file(&file_id, &idem).await
-            })
-            .await
-            .map_err(api_err)
+    qc.mutate_api(
+        &api,
+        ops::RestoreFile {
+            file_id,
+            idempotency_key: Uuid::new_v4(),
         },
-        |res, qc, cx| {
-            if res.is_ok() {
-                qc.invalidate_prefix(&["files"], cx);
-            }
-        },
+        &[&["files"]],
         cx,
     );
 }
 
-/// Mutation: bookmark or unbookmark file via generated `bookmark_files` / `remove_file_bookmarks`.
+/// Mutation: bookmark or unbookmark file via generated `BookmarkFiles` / `RemoveFileBookmarks`.
 #[allow(dead_code)]
 pub fn mutate_bookmark(
     qc: &mut QueryClient,
@@ -1134,57 +989,16 @@ pub fn mutate_bookmark(
     add: bool,
     cx: &mut Context<QueryClient>,
 ) {
-    qc.run_mutation(
-        "bookmark_file",
-        async move {
-            let body = BookmarkFilesRequest {
-                file_ids: vec![file_id],
-            };
-            let res = if add {
-                api.call_with_refresh(|client| {
-                    let body = body.clone();
-                    async move { client.bookmark_files(&body).await }
-                })
-                .await
-            } else {
-                api.call_with_refresh(|client| {
-                    let body = body.clone();
-                    async move { client.remove_file_bookmarks(&body).await }
-                })
-                .await
-            };
-            res.map(|_| ()).map_err(api_err)
-        },
-        |res, qc, cx| {
-            if res.is_ok() {
-                qc.invalidate_prefix(&["files"], cx);
-            }
-        },
-        cx,
-    );
+    mutate_bookmark_many(qc, api, vec![file_id], add, cx);
 }
 
-/// Mutation: empty trash via generated `clean_trash`.
+/// Mutation: empty trash via generated `CleanTrash`.
 pub fn mutate_clean_trash(
     qc: &mut QueryClient,
     api: TeldriveApi,
     cx: &mut Context<QueryClient>,
 ) {
-    qc.run_mutation(
-        "clean_trash",
-        async move {
-            api.call_with_refresh(|client| async move { client.clean_trash().await })
-                .await
-                .map(|_| ())
-                .map_err(api_err)
-        },
-        |res, qc, cx| {
-            if res.is_ok() {
-                qc.invalidate_prefix(&["files"], cx);
-            }
-        },
-        cx,
-    );
+    qc.mutate_api(&api, ops::CleanTrash, &[&["files"]], cx);
 }
 
 /// Mutation: retry a failed/cancelled/discarded job.
@@ -1194,21 +1008,10 @@ pub fn mutate_retry_job(
     job_id: String,
     cx: &mut Context<QueryClient>,
 ) {
-    qc.run_mutation(
-        "retry_job",
-        async move {
-            api.call_with_refresh(|client| {
-                let job_id = job_id.clone();
-                async move { client.retry_job(&job_id).await }
-            })
-            .await
-            .map_err(api_err)
-        },
-        |res, qc, cx| {
-            if res.is_ok() {
-                qc.invalidate_prefix(&["get", "/v1/jobs"], cx);
-            }
-        },
+    qc.mutate_api(
+        &api,
+        ops::RetryJob { job_id },
+        &[ops::ListJobs::PREFIX, ops::GetJobStatistics::PREFIX, ops::GetJob::PREFIX],
         cx,
     );
 }
@@ -1220,21 +1023,10 @@ pub fn mutate_cancel_job(
     job_id: String,
     cx: &mut Context<QueryClient>,
 ) {
-    qc.run_mutation(
-        "cancel_job",
-        async move {
-            api.call_with_refresh(|client| {
-                let job_id = job_id.clone();
-                async move { client.cancel_job(&job_id).await }
-            })
-            .await
-            .map_err(api_err)
-        },
-        |res, qc, cx| {
-            if res.is_ok() {
-                qc.invalidate_prefix(&["get", "/v1/jobs"], cx);
-            }
-        },
+    qc.mutate_api(
+        &api,
+        ops::CancelJob { job_id },
+        &[ops::ListJobs::PREFIX, ops::GetJobStatistics::PREFIX, ops::GetJob::PREFIX],
         cx,
     );
 }
@@ -1246,22 +1038,10 @@ pub fn mutate_delete_job(
     job_id: String,
     cx: &mut Context<QueryClient>,
 ) {
-    qc.run_mutation(
-        "delete_job",
-        async move {
-            api.call_with_refresh(|client| {
-                let job_id = job_id.clone();
-                async move { client.delete_job(&job_id).await }
-            })
-            .await
-            .map(|_| ())
-            .map_err(api_err)
-        },
-        |res, qc, cx| {
-            if res.is_ok() {
-                qc.invalidate_prefix(&["get", "/v1/jobs"], cx);
-            }
-        },
+    qc.mutate_api(
+        &api,
+        ops::DeleteJob { job_id },
+        &[ops::ListJobs::PREFIX, ops::GetJobStatistics::PREFIX, ops::GetJob::PREFIX],
         cx,
     );
 }
@@ -1273,18 +1053,10 @@ pub fn mutate_purge_jobs(
     status: JobState,
     cx: &mut Context<QueryClient>,
 ) {
-    qc.run_mutation(
-        "purge_jobs",
-        async move {
-            api.call_with_refresh(|client| async move { client.purge_jobs(status).await })
-                .await
-                .map_err(api_err)
-        },
-        |res, qc, cx| {
-            if res.is_ok() {
-                qc.invalidate_prefix(&["get", "/v1/jobs"], cx);
-            }
-        },
+    qc.mutate_api(
+        &api,
+        ops::PurgeJobs { status },
+        &[ops::ListJobs::PREFIX, ops::GetJobStatistics::PREFIX],
         cx,
     );
 }
@@ -1297,34 +1069,24 @@ pub fn mutate_toggle_queue_pause(
     pause: bool,
     cx: &mut Context<QueryClient>,
 ) {
-    qc.run_mutation(
-        "toggle_queue_pause",
-        async move {
-            let res = if pause {
-                api.call_with_refresh(|client| {
-                    let queue_name = queue_name.clone();
-                    async move { client.pause_job_queue(&queue_name).await }
-                })
-                .await
-            } else {
-                api.call_with_refresh(|client| {
-                    let queue_name = queue_name.clone();
-                    async move { client.resume_job_queue(&queue_name).await }
-                })
-                .await
-            };
-            res.map(|_| ()).map_err(api_err)
-        },
-        |res, qc, cx| {
-            if res.is_ok() {
-                qc.invalidate_prefix(&["get", "/v1/jobs/queues"], cx);
-            }
-        },
-        cx,
-    );
+    if pause {
+        qc.mutate_api(
+            &api,
+            ops::PauseJobQueue { queue: queue_name },
+            &[ops::ListJobQueues::PREFIX],
+            cx,
+        );
+    } else {
+        qc.mutate_api(
+            &api,
+            ops::ResumeJobQueue { queue: queue_name },
+            &[ops::ListJobQueues::PREFIX],
+            cx,
+        );
+    }
 }
 
-/// Mutation: rename a file or folder via `update_file`.
+/// Mutation: rename a file or folder via `UpdateFile`.
 pub fn mutate_rename_file(
     qc: &mut QueryClient,
     api: TeldriveApi,
@@ -1332,84 +1094,50 @@ pub fn mutate_rename_file(
     new_name: String,
     cx: &mut Context<QueryClient>,
 ) {
-    qc.run_mutation(
-        "rename_file",
-        async move {
-            let parsed = FileUpdateRequestName::from_str(&new_name)
-                .map_err(|e| QueryError::new(e.to_string()))?;
-            let body = FileUpdateRequest {
+    let Ok(parsed) = FileUpdateRequestName::from_str(&new_name) else {
+        return;
+    };
+    qc.mutate_api(
+        &api,
+        ops::UpdateFile {
+            file_id,
+            if_match: None,
+            body: FileUpdateRequest {
                 name: Some(parsed),
                 mod_time: None,
-            };
-            api.call_with_refresh(|client| {
-                let body = body.clone();
-                async move { client.update_file(&file_id, None, &body).await }
-            })
-            .await
-            .map_err(api_err)
+            },
         },
-        |res, qc, cx| {
-            if res.is_ok() {
-                qc.invalidate_prefix(&["files"], cx);
-                qc.invalidate_prefix(&["shared"], cx);
-            }
-        },
+        &[&["files"], ops::ListShared::PREFIX],
         cx,
     );
 }
 
-/// Mutation: bulk move files to trash via `bulk_trash_files`.
+/// Mutation: bulk move files to trash via `BulkTrashFiles`.
 pub fn mutate_bulk_trash_files(
     qc: &mut QueryClient,
     api: TeldriveApi,
     file_ids: Vec<Uuid>,
     cx: &mut Context<QueryClient>,
 ) {
-    qc.run_mutation(
-        "bulk_trash_files",
-        async move {
-            let idem = Uuid::new_v4();
-            let body = FileBulkTrashRequest { file_ids };
-            api.call_with_refresh(|client| {
-                let body = body.clone();
-                async move { client.bulk_trash_files(&idem, &body).await }
-            })
-            .await
-            .map(|_| ())
-            .map_err(api_err)
+    qc.mutate_api(
+        &api,
+        ops::BulkTrashFiles {
+            idempotency_key: Uuid::new_v4(),
+            body: FileBulkTrashRequest { file_ids },
         },
-        |res, qc, cx| {
-            if res.is_ok() {
-                qc.invalidate_prefix(&["files"], cx);
-                qc.invalidate_prefix(&["shared"], cx);
-            }
-        },
+        &[&["files"], ops::ListShared::PREFIX],
         cx,
     );
 }
 
-/// Mutation: permanently delete a single trashed item via `purge_file`.
+/// Mutation: permanently delete a single trashed item via `PurgeFile`.
 pub fn mutate_purge_file(
     qc: &mut QueryClient,
     api: TeldriveApi,
     file_id: Uuid,
     cx: &mut Context<QueryClient>,
 ) {
-    qc.run_mutation(
-        "purge_file",
-        async move {
-            api.call_with_refresh(|client| async move { client.purge_file(&file_id).await })
-                .await
-                .map(|_| ())
-                .map_err(api_err)
-        },
-        |res, qc, cx| {
-            if res.is_ok() {
-                qc.invalidate_prefix(&["files"], cx);
-            }
-        },
-        cx,
-    );
+    qc.mutate_api(&api, ops::PurgeFile { file_id }, &[&["files"]], cx);
 }
 
 /// Mutation: bulk bookmark or unbookmark multiple files.
@@ -1420,32 +1148,12 @@ pub fn mutate_bookmark_many(
     add: bool,
     cx: &mut Context<QueryClient>,
 ) {
-    qc.run_mutation(
-        "bookmark_many",
-        async move {
-            let body = BookmarkFilesRequest { file_ids };
-            let res = if add {
-                api.call_with_refresh(|client| {
-                    let body = body.clone();
-                    async move { client.bookmark_files(&body).await }
-                })
-                .await
-            } else {
-                api.call_with_refresh(|client| {
-                    let body = body.clone();
-                    async move { client.remove_file_bookmarks(&body).await }
-                })
-                .await
-            };
-            res.map(|_| ()).map_err(api_err)
-        },
-        |res, qc, cx| {
-            if res.is_ok() {
-                qc.invalidate_prefix(&["files"], cx);
-            }
-        },
-        cx,
-    );
+    let body = BookmarkFilesRequest { file_ids };
+    if add {
+        qc.mutate_api(&api, ops::BookmarkFiles { body }, &[&["files"]], cx);
+    } else {
+        qc.mutate_api(&api, ops::RemoveFileBookmarks { body }, &[&["files"]], cx);
+    }
 }
 
 /// Mutation: bulk move files into a destination folder (`parent_id = None` for root).
@@ -1456,28 +1164,17 @@ pub fn mutate_bulk_move_files(
     parent_id: Option<Uuid>,
     cx: &mut Context<QueryClient>,
 ) {
-    qc.run_mutation(
-        "bulk_move_files",
-        async move {
-            let idem = Uuid::new_v4();
-            let body = FileBulkMoveRequest {
+    qc.mutate_api(
+        &api,
+        ops::BulkMoveFiles {
+            idempotency_key: Uuid::new_v4(),
+            body: FileBulkMoveRequest {
                 conflict_policy: MoveConflictPolicy::Rename,
                 file_ids,
                 parent_id,
-            };
-            api.call_with_refresh(|client| {
-                let body = body.clone();
-                async move { client.bulk_move_files(&idem, &body).await }
-            })
-            .await
-            .map(|_| ())
-            .map_err(api_err)
+            },
         },
-        |res, qc, cx| {
-            if res.is_ok() {
-                qc.invalidate_prefix(&["files"], cx);
-            }
-        },
+        &[&["files"]],
         cx,
     );
 }
@@ -1525,20 +1222,10 @@ pub fn mutate_revoke_share(
     share_id: Uuid,
     cx: &mut Context<QueryClient>,
 ) {
-    qc.run_mutation(
-        "revoke_share",
-        async move {
-            api.call_with_refresh(|client| async move { client.revoke_share(&share_id).await })
-                .await
-                .map(|_| ())
-                .map_err(api_err)
-        },
-        |res, qc, cx| {
-            if res.is_ok() {
-                qc.invalidate_prefix(&["file-shares"], cx);
-                qc.invalidate_prefix(&["shared"], cx);
-            }
-        },
+    qc.mutate_api(
+        &api,
+        ops::RevokeShare { share_id },
+        &[ops::ListFileShares::PREFIX, ops::ListShared::PREFIX],
         cx,
     );
 }
@@ -1604,27 +1291,17 @@ pub fn mutate_create_file_grant(
     permission: SharePermission,
     cx: &mut Context<QueryClient>,
 ) {
-    qc.run_mutation(
-        "create_file_grant",
-        async move {
-            let body = FileAccessGrantCreateRequest {
+    qc.mutate_api(
+        &api,
+        ops::CreateFileAccessGrant {
+            file_id,
+            body: FileAccessGrantCreateRequest {
                 expires_at: None,
                 grantee_user_id,
                 permission,
-            };
-            api.call_with_refresh(|client| {
-                let body = body.clone();
-                async move { client.create_file_access_grant(&file_id, &body).await }
-            })
-            .await
-            .map_err(api_err)
+            },
         },
-        |res, qc, cx| {
-            if res.is_ok() {
-                qc.invalidate_prefix(&["file-grants"], cx);
-                qc.invalidate_prefix(&["shared"], cx);
-            }
-        },
+        &[ops::ListFileAccessGrants::PREFIX, ops::ListShared::PREFIX],
         cx,
     );
 }
@@ -1636,22 +1313,10 @@ pub fn mutate_revoke_file_grant(
     grant_id: Uuid,
     cx: &mut Context<QueryClient>,
 ) {
-    qc.run_mutation(
-        "revoke_file_grant",
-        async move {
-            api.call_with_refresh(|client| async move {
-                client.revoke_file_access_grant(&grant_id).await
-            })
-            .await
-            .map(|_| ())
-            .map_err(api_err)
-        },
-        |res, qc, cx| {
-            if res.is_ok() {
-                qc.invalidate_prefix(&["file-grants"], cx);
-                qc.invalidate_prefix(&["shared"], cx);
-            }
-        },
+    qc.mutate_api(
+        &api,
+        ops::RevokeFileAccessGrant { grant_id },
+        &[ops::ListFileAccessGrants::PREFIX, ops::ListShared::PREFIX],
         cx,
     );
 }
@@ -1744,22 +1409,13 @@ pub fn mutate_update_admin_user(
     disabled: Option<bool>,
     cx: &mut Context<QueryClient>,
 ) {
-    qc.run_mutation(
-        "update_admin_user",
-        async move {
-            let body = UserAdminUpdateRequest { disabled, role };
-            api.call_with_refresh(|client| {
-                let body = body.clone();
-                async move { client.update_admin_user(user_id, &body).await }
-            })
-            .await
-            .map_err(api_err)
+    qc.mutate_api(
+        &api,
+        ops::UpdateAdminUser {
+            user_id,
+            body: UserAdminUpdateRequest { disabled, role },
         },
-        |res, qc, cx| {
-            if res.is_ok() {
-                qc.invalidate_prefix(&["admin-users"], cx);
-            }
-        },
+        &[ops::ListAdminUsers::PREFIX],
         cx,
     );
 }
@@ -1771,33 +1427,23 @@ pub fn mutate_create_channel(
     name: Option<String>,
     cx: &mut Context<QueryClient>,
 ) {
-    qc.run_mutation(
-        "create_channel",
-        async move {
-            let idem = Uuid::new_v4();
-            let parsed_name = match name {
-                Some(n) if !n.trim().is_empty() => Some(
-                    ChannelCreateRequestName::from_str(n.trim())
-                        .map_err(|e| QueryError::new(e.to_string()))?,
-                ),
-                _ => None,
-            };
-            let body = ChannelCreateRequest {
+    let parsed_name = match name {
+        Some(n) if !n.trim().is_empty() => match ChannelCreateRequestName::from_str(n.trim()) {
+            Ok(v) => Some(v),
+            Err(_) => return,
+        },
+        _ => None,
+    };
+    qc.mutate_api(
+        &api,
+        ops::CreateChannel {
+            idempotency_key: Uuid::new_v4(),
+            body: ChannelCreateRequest {
                 name: parsed_name,
                 selected: true,
-            };
-            api.call_with_refresh(|client| {
-                let body = body.clone();
-                async move { client.create_channel(&idem, &body).await }
-            })
-            .await
-            .map_err(api_err)
+            },
         },
-        |res, qc, cx| {
-            if res.is_ok() {
-                qc.invalidate_prefix(&["channels"], cx);
-            }
-        },
+        &[ops::ListChannels::PREFIX],
         cx,
     );
 }
@@ -1809,19 +1455,10 @@ pub fn mutate_select_channel(
     channel_id: i64,
     cx: &mut Context<QueryClient>,
 ) {
-    qc.run_mutation(
-        "select_channel",
-        async move {
-            api.call_with_refresh(|client| async move { client.select_channel(channel_id).await })
-                .await
-                .map(|_| ())
-                .map_err(api_err)
-        },
-        |res, qc, cx| {
-            if res.is_ok() {
-                qc.invalidate_prefix(&["channels"], cx);
-            }
-        },
+    qc.mutate_api(
+        &api,
+        ops::SelectChannel { channel_id },
+        &[ops::ListChannels::PREFIX],
         cx,
     );
 }
@@ -1833,19 +1470,10 @@ pub fn mutate_delete_channel(
     channel_id: i64,
     cx: &mut Context<QueryClient>,
 ) {
-    qc.run_mutation(
-        "delete_channel",
-        async move {
-            api.call_with_refresh(|client| async move { client.delete_channel(channel_id).await })
-                .await
-                .map(|_| ())
-                .map_err(api_err)
-        },
-        |res, qc, cx| {
-            if res.is_ok() {
-                qc.invalidate_prefix(&["channels"], cx);
-            }
-        },
+    qc.mutate_api(
+        &api,
+        ops::DeleteChannel { channel_id },
+        &[ops::ListChannels::PREFIX],
         cx,
     );
 }
@@ -1857,23 +1485,13 @@ pub fn mutate_create_bots(
     tokens: Vec<String>,
     cx: &mut Context<QueryClient>,
 ) {
-    qc.run_mutation(
-        "create_bots",
-        async move {
-            let idem = Uuid::new_v4();
-            let body = BotCreateRequest { tokens };
-            api.call_with_refresh(|client| {
-                let body = body.clone();
-                async move { client.create_bots(&idem, &body).await }
-            })
-            .await
-            .map_err(api_err)
+    qc.mutate_api(
+        &api,
+        ops::CreateBots {
+            idempotency_key: Uuid::new_v4(),
+            body: BotCreateRequest { tokens },
         },
-        |res, qc, cx| {
-            if res.is_ok() {
-                qc.invalidate_prefix(&["bots"], cx);
-            }
-        },
+        &[ops::ListBots::PREFIX],
         cx,
     );
 }
@@ -1884,20 +1502,12 @@ pub fn mutate_provision_bots(
     api: TeldriveApi,
     cx: &mut Context<QueryClient>,
 ) {
-    qc.run_mutation(
-        "provision_bots",
-        async move {
-            let idem = Uuid::new_v4();
-            api.call_with_refresh(|client| async move { client.provision_bots(&idem).await })
-                .await
-                .map(|_| ())
-                .map_err(api_err)
+    qc.mutate_api(
+        &api,
+        ops::ProvisionBots {
+            idempotency_key: Uuid::new_v4(),
         },
-        |res, qc, cx| {
-            if res.is_ok() {
-                qc.invalidate_prefix(&["bots"], cx);
-            }
-        },
+        &[ops::ListBots::PREFIX],
         cx,
     );
 }
@@ -1909,19 +1519,10 @@ pub fn mutate_delete_bot(
     bot_id: i64,
     cx: &mut Context<QueryClient>,
 ) {
-    qc.run_mutation(
-        "delete_bot",
-        async move {
-            api.call_with_refresh(|client| async move { client.delete_bot(bot_id).await })
-                .await
-                .map(|_| ())
-                .map_err(api_err)
-        },
-        |res, qc, cx| {
-            if res.is_ok() {
-                qc.invalidate_prefix(&["bots"], cx);
-            }
-        },
+    qc.mutate_api(
+        &api,
+        ops::DeleteBot { bot_id },
+        &[ops::ListBots::PREFIX],
         cx,
     );
 }
@@ -1933,19 +1534,10 @@ pub fn mutate_revoke_session(
     session_id: Uuid,
     cx: &mut Context<QueryClient>,
 ) {
-    qc.run_mutation(
-        "revoke_session",
-        async move {
-            api.call_with_refresh(|client| async move { client.revoke_session(&session_id).await })
-                .await
-                .map(|_| ())
-                .map_err(api_err)
-        },
-        |res, qc, cx| {
-            if res.is_ok() {
-                qc.invalidate_prefix(&["sessions"], cx);
-            }
-        },
+    qc.mutate_api(
+        &api,
+        ops::RevokeSession { session_id },
+        &[ops::ListSessions::PREFIX],
         cx,
     );
 }
@@ -1957,19 +1549,10 @@ pub fn mutate_revoke_api_key(
     api_key_id: Uuid,
     cx: &mut Context<QueryClient>,
 ) {
-    qc.run_mutation(
-        "revoke_api_key",
-        async move {
-            api.call_with_refresh(|client| async move { client.revoke_api_key(&api_key_id).await })
-                .await
-                .map(|_| ())
-                .map_err(api_err)
-        },
-        |res, qc, cx| {
-            if res.is_ok() {
-                qc.invalidate_prefix(&["api-keys"], cx);
-            }
-        },
+    qc.mutate_api(
+        &api,
+        ops::RevokeApiKey { api_key_id },
+        &[ops::ListApiKeys::PREFIX],
         cx,
     );
 }
@@ -1981,22 +1564,12 @@ pub fn mutate_run_periodic_job(
     job_id: String,
     cx: &mut Context<QueryClient>,
 ) {
-    qc.run_mutation(
-        "run_periodic_job",
-        async move {
-            api.call_with_refresh(|client| {
-                let job_id = job_id.clone();
-                async move { client.run_periodic_job(&job_id).await }
-            })
-            .await
-            .map(|_| ())
-            .map_err(api_err)
+    qc.mutate_api(
+        &api,
+        ops::RunPeriodicJob {
+            periodic_job_id: job_id,
         },
-        |res, qc, cx| {
-            if res.is_ok() {
-                qc.invalidate_prefix(&["periodic-jobs"], cx);
-            }
-        },
+        &[ops::ListPeriodicJobs::PREFIX],
         cx,
     );
 }
@@ -2009,31 +1582,25 @@ pub fn mutate_toggle_periodic_job(
     pause: bool,
     cx: &mut Context<QueryClient>,
 ) {
-    qc.run_mutation(
-        "toggle_periodic_job",
-        async move {
-            let res = if pause {
-                api.call_with_refresh(|client| {
-                    let job_id = job_id.clone();
-                    async move { client.pause_periodic_job(&job_id).await }
-                })
-                .await
-            } else {
-                api.call_with_refresh(|client| {
-                    let job_id = job_id.clone();
-                    async move { client.resume_periodic_job(&job_id).await }
-                })
-                .await
-            };
-            res.map(|_| ()).map_err(api_err)
-        },
-        |res, qc, cx| {
-            if res.is_ok() {
-                qc.invalidate_prefix(&["periodic-jobs"], cx);
-            }
-        },
-        cx,
-    );
+    if pause {
+        qc.mutate_api(
+            &api,
+            ops::PausePeriodicJob {
+                periodic_job_id: job_id,
+            },
+            &[ops::ListPeriodicJobs::PREFIX],
+            cx,
+        );
+    } else {
+        qc.mutate_api(
+            &api,
+            ops::ResumePeriodicJob {
+                periodic_job_id: job_id,
+            },
+            &[ops::ListPeriodicJobs::PREFIX],
+            cx,
+        );
+    }
 }
 
 /// Mutation: delete a periodic job.
@@ -2043,22 +1610,12 @@ pub fn mutate_delete_periodic_job(
     job_id: String,
     cx: &mut Context<QueryClient>,
 ) {
-    qc.run_mutation(
-        "delete_periodic_job",
-        async move {
-            api.call_with_refresh(|client| {
-                let job_id = job_id.clone();
-                async move { client.delete_periodic_job(&job_id).await }
-            })
-            .await
-            .map(|_| ())
-            .map_err(api_err)
+    qc.mutate_api(
+        &api,
+        ops::DeletePeriodicJob {
+            periodic_job_id: job_id,
         },
-        |res, qc, cx| {
-            if res.is_ok() {
-                qc.invalidate_prefix(&["periodic-jobs"], cx);
-            }
-        },
+        &[ops::ListPeriodicJobs::PREFIX],
         cx,
     );
 }
@@ -2069,19 +1626,10 @@ pub fn mutate_reset_periodic_jobs(
     api: TeldriveApi,
     cx: &mut Context<QueryClient>,
 ) {
-    qc.run_mutation(
-        "reset_periodic_jobs",
-        async move {
-            api.call_with_refresh(|client| async move { client.reset_periodic_jobs().await })
-                .await
-                .map(|_| ())
-                .map_err(api_err)
-        },
-        |res, qc, cx| {
-            if res.is_ok() {
-                qc.invalidate_prefix(&["periodic-jobs"], cx);
-            }
-        },
+    qc.mutate_api(
+        &api,
+        ops::ResetPeriodicJobs,
+        &[ops::ListPeriodicJobs::PREFIX],
         cx,
     );
 }

@@ -3474,8 +3474,8 @@ impl Render for TeldriveApp {
                                                             );
                                                             app.share_created_url = Some(full_url);
                                                             app.query_client.update(cx, |qc, cx| {
-                                                                qc.invalidate_prefix(&["file-shares"], cx);
-                                                                qc.invalidate_prefix(&["shared"], cx);
+                                                                qc.invalidate_prefix(<teldrive_api::ops::ListFileShares as gpui_tanstack::OpenApiQuery<_>>::PREFIX, cx);
+                                                                qc.invalidate_prefix(<teldrive_api::ops::ListShared as gpui_tanstack::OpenApiQuery<_>>::PREFIX, cx);
                                                             });
                                                             app.set_toast(
                                                                 "Share link created & copied to clipboard",
@@ -4888,7 +4888,8 @@ impl Render for TeldriveApp {
                                             match res {
                                                 Ok(Ok(_job)) => {
                                                     qc.update(cx, |qc, cx| {
-                                                        qc.invalidate_prefix(&["tasks"], cx);
+                                                        qc.invalidate_prefix(<teldrive_api::ops::ListJobs as gpui_tanstack::OpenApiQuery<_>>::PREFIX, cx);
+                                                        qc.invalidate_prefix(<teldrive_api::ops::GetJobStatistics as gpui_tanstack::OpenApiQuery<_>>::PREFIX, cx);
                                                         qc.invalidate_prefix(&["files"], cx);
                                                     });
                                                     app.close_modal(cx);
@@ -5432,7 +5433,7 @@ impl Render for TeldriveApp {
                                         match res {
                                             Ok(Ok(saved)) => {
                                                 qc.update(cx, |qc, cx| {
-                                                    qc.invalidate_prefix(&["periodic-jobs"], cx);
+                                                    qc.invalidate_prefix(<teldrive_api::ops::ListPeriodicJobs as gpui_tanstack::OpenApiQuery<_>>::PREFIX, cx);
                                                 });
                                                 app.close_modal(cx);
                                                 let msg = if is_updating {

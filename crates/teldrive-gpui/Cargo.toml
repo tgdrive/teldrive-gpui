@@ -13,7 +13,7 @@ heroui-components.workspace = true
 heroui-icons.workspace = true
 heroui-tokens.workspace = true
 gpui-tanstack.workspace = true
-teldrive-api.workspace = true
+teldrive-api = { workspace = true, features = ["tanstack"] }
 chrono.workspace = true
 tokio.workspace = true
 serde.workspace = true

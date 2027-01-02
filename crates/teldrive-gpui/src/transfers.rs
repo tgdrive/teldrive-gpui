@@ -533,7 +533,7 @@ fn spawn_single_file_upload(
                         item.status = TransferStatus::Completed;
                         app.query_client.update(cx, |qc, cx| {
                             qc.invalidate_prefix(&["files"], cx);
-                            qc.invalidate_prefix(&["storage"], cx);
+                            qc.invalidate_prefix(<teldrive_api::ops::GetStorageStats as gpui_tanstack::OpenApiQuery<_>>::PREFIX, cx);
                         });
                         app.set_toast(format!("Uploaded {file_name}"), cx);
                     }

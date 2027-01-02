@@ -157,4 +157,363 @@ fn main() {
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
     let out_file = out_dir.join("teldrive_openapi_gen.rs");
     fs::write(&out_file, formatted).expect("failed to write generated OpenAPI client");
+
+    let ops_code = generate_tanstack_ops(&ast);
+    let ops_file = out_dir.join("teldrive_openapi_ops.rs");
+    fs::write(&ops_file, ops_code).expect("failed to write generated TanStack OpenAPI ops");
+}
+
+fn to_pascal_case(snake: &str) -> String {
+    snake
+        .split('_')
+        .filter(|s| !s.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                Some(first) => {
+                    let mut s = first.to_uppercase().to_string();
+                    s.push_str(chars.as_str());
+                    s
+                }
+                None => String::new(),
+            }
+        })
+        .collect()
+}
+
+fn extract_method_and_path(attrs: &[syn::Attribute]) -> Option<(String, String)> {
+    for attr in attrs {
+        if !attr.path().is_ident("doc") {
+            continue;
+        }
+        let syn::Meta::NameValue(nv) = &attr.meta else {
+            continue;
+        };
+        let syn::Expr::Lit(expr_lit) = &nv.value else {
+            continue;
+        };
+        let syn::Lit::Str(lit) = &expr_lit.lit else {
+            continue;
+        };
+        let text = lit.value();
+        // Progenitor emits: "Sends a `GET` request to `/v1/channels`"
+        if let Some(rest) = text.split("Sends a `").nth(1) {
+            let (method, after_method) = rest.split_once("` request to `")?;
+            let (path, _) = after_method.split_once('`')?;
+            return Some((method.to_ascii_lowercase(), path.to_string()));
+        }
+    }
+    None
+}
+
+enum ParamPass {
+    Owned,
+    Ref,
+    Str,
+    OptionRef,
+    OptionStr,
+}
+
+fn convert_param_type(ty: &syn::Type) -> Option<(proc_macro2::TokenStream, ParamPass, bool)> {
+    use quote::quote;
+    let ty_str = quote!(#ty).to_string();
+    if ty_str.contains("ByteStream") || ty_str.contains("Body") {
+        return None;
+    }
+
+    // Handle `&'a str` and `&'a T`
+    if let syn::Type::Reference(r) = ty {
+        if let syn::Type::Path(p) = &*r.elem {
+            if p.path.is_ident("str") {
+                return Some((quote!(String), ParamPass::Str, false));
+            }
+        }
+        let inner = qualify_types_path(&r.elem);
+        return Some((inner, ParamPass::Ref, false));
+    }
+
+    // Handle `Option<...>`
+    if let syn::Type::Path(tp) = ty {
+        if let Some(seg) = tp.path.segments.last() {
+            if seg.ident == "Option" {
+                if let syn::PathArguments::AngleBracketed(args) = &seg.arguments {
+                    if let Some(syn::GenericArgument::Type(inner_ty)) = args.args.first() {
+                        if let syn::Type::Reference(r) = inner_ty {
+                            if let syn::Type::Path(p) = &*r.elem {
+                                if p.path.is_ident("str") {
+                                    return Some((
+                                        quote!(Option<String>),
+                                        ParamPass::OptionStr,
+                                        true,
+                                    ));
+                                }
+                            }
+                            let owned_inner = qualify_types_path(&r.elem);
+                            return Some((
+                                quote!(Option<#owned_inner>),
+                                ParamPass::OptionRef,
+                                true,
+                            ));
+                        }
+                        let owned_inner = qualify_types_path(inner_ty);
+                        return Some((quote!(Option<#owned_inner>), ParamPass::Owned, true));
+                    }
+                }
+            }
+        }
+    }
+
+    let owned = qualify_types_path(ty);
+    Some((owned, ParamPass::Owned, false))
+}
+
+fn qualify_types_path(ty: &syn::Type) -> proc_macro2::TokenStream {
+    let mut ty = ty.clone();
+    rewrite_types_prefix(&mut ty);
+    quote::quote!(#ty)
+}
+
+fn rewrite_types_prefix(ty: &mut syn::Type) {
+    match ty {
+        syn::Type::Path(tp) => {
+            if let Some(first) = tp.path.segments.first() {
+                if first.ident == "types" {
+                    let mut new_path: syn::Path = syn::parse_quote!(crate::types);
+                    for seg in tp.path.segments.iter().skip(1) {
+                        new_path.segments.push(seg.clone());
+                    }
+                    tp.path = new_path;
+                }
+            }
+            for seg in tp.path.segments.iter_mut() {
+                if let syn::PathArguments::AngleBracketed(args) = &mut seg.arguments {
+                    for arg in args.args.iter_mut() {
+                        if let syn::GenericArgument::Type(inner) = arg {
+                            rewrite_types_prefix(inner);
+                        }
+                    }
+                }
+            }
+        }
+        syn::Type::Reference(r) => rewrite_types_prefix(&mut r.elem),
+        syn::Type::Tuple(t) => {
+            for elem in t.elems.iter_mut() {
+                rewrite_types_prefix(elem);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn extract_response_type(output: &syn::ReturnType) -> Option<proc_macro2::TokenStream> {
+    let syn::ReturnType::Type(_, ret_ty) = output else {
+        return None;
+    };
+    let syn::Type::Path(tp) = ret_ty.as_ref() else {
+        return None;
+    };
+    let res_seg = tp.path.segments.last()?;
+    if res_seg.ident != "Result" {
+        return None;
+    }
+    let syn::PathArguments::AngleBracketed(res_args) = &res_seg.arguments else {
+        return None;
+    };
+    let Some(syn::GenericArgument::Type(syn::Type::Path(ok_tp))) = res_args.args.first() else {
+        return None;
+    };
+    let rv_seg = ok_tp.path.segments.last()?;
+    if rv_seg.ident != "ResponseValue" {
+        return None;
+    }
+    let syn::PathArguments::AngleBracketed(rv_args) = &rv_seg.arguments else {
+        return None;
+    };
+    let Some(syn::GenericArgument::Type(inner_ty)) = rv_args.args.first() else {
+        return None;
+    };
+    let inner_str = quote::quote!(#inner_ty).to_string();
+    if inner_str.contains("ByteStream") {
+        return None;
+    }
+    Some(qualify_types_path(inner_ty))
+}
+
+fn generate_tanstack_ops(ast: &syn::File) -> String {
+    use quote::{format_ident, quote};
+
+    let mut items: Vec<proc_macro2::TokenStream> = Vec::new();
+
+    for item in &ast.items {
+        let syn::Item::Impl(imp) = item else {
+            continue;
+        };
+        if imp.trait_.is_some() {
+            continue;
+        }
+        let syn::Type::Path(self_ty) = imp.self_ty.as_ref() else {
+            continue;
+        };
+        if self_ty.path.segments.last().map(|s| s.ident != "Client").unwrap_or(true) {
+            continue;
+        }
+
+        for impl_item in &imp.items {
+            let syn::ImplItem::Fn(func) = impl_item else {
+                continue;
+            };
+            if !matches!(func.vis, syn::Visibility::Public(_)) || func.sig.asyncness.is_none() {
+                continue;
+            }
+            // Skip generic methods (e.g. raw `Into<reqwest::Body>` streaming uploads).
+            let has_type_params = func
+                .sig
+                .generics
+                .params
+                .iter()
+                .any(|p| matches!(p, syn::GenericParam::Type(_)));
+            if has_type_params {
+                continue;
+            }
+
+            let Some((method, path)) = extract_method_and_path(&func.attrs) else {
+                continue;
+            };
+            let Some(resp_ty) = extract_response_type(&func.sig.output) else {
+                continue;
+            };
+
+            let fn_ident = &func.sig.ident;
+            let fn_name = fn_ident.to_string();
+            let struct_ident = format_ident!("{}", to_pascal_case(&fn_name));
+
+            let mut fields = Vec::new();
+            let mut call_args = Vec::new();
+            let mut key_parts = Vec::new();
+            let mut all_optional = true;
+            let mut supported = true;
+
+            for input in &func.sig.inputs {
+                let syn::FnArg::Typed(pat_ty) = input else {
+                    continue;
+                };
+                let syn::Pat::Ident(pat_ident) = pat_ty.pat.as_ref() else {
+                    supported = false;
+                    break;
+                };
+                let param_ident = &pat_ident.ident;
+                let Some((owned_ty, pass, is_opt)) = convert_param_type(&pat_ty.ty) else {
+                    supported = false;
+                    break;
+                };
+                if !is_opt {
+                    all_optional = false;
+                }
+                fields.push(quote!(pub #param_ident: #owned_ty));
+                call_args.push(match pass {
+                    ParamPass::Owned => quote!(self.#param_ident),
+                    ParamPass::Ref => quote!(&self.#param_ident),
+                    ParamPass::Str => quote!(self.#param_ident.as_str()),
+                    ParamPass::OptionRef => quote!(self.#param_ident.as_ref()),
+                    ParamPass::OptionStr => quote!(self.#param_ident.as_deref()),
+                });
+                key_parts.push(quote!(format!("{:?}", self.#param_ident)));
+            }
+
+            if !supported {
+                continue;
+            }
+
+            let derives = if fields.is_empty() || all_optional {
+                quote!(#[derive(Clone, Debug, Default)])
+            } else {
+                quote!(#[derive(Clone, Debug)])
+            };
+
+            let struct_def = if fields.is_empty() {
+                quote! {
+                    #derives
+                    pub struct #struct_ident;
+                }
+            } else {
+                quote! {
+                    #derives
+                    pub struct #struct_ident {
+                        #(#fields,)*
+                    }
+                }
+            };
+
+            if method == "get" {
+                let key_expr = if key_parts.is_empty() {
+                    quote!(::gpui_tanstack::QueryKey::new(["get", Self::PATH]))
+                } else {
+                    quote! {{
+                        let mut parts: ::std::vec::Vec<String> = vec![
+                            "get".to_string(),
+                            Self::PATH.to_string(),
+                        ];
+                        #(parts.push(#key_parts);)*
+                        ::gpui_tanstack::QueryKey::new(parts)
+                    }}
+                };
+                items.push(quote! {
+                    #struct_def
+
+                    impl ::gpui_tanstack::OpenApiQuery<crate::Client> for #struct_ident {
+                        type Response = #resp_ty;
+                        const PATH: &'static str = #path;
+                        const PREFIX: &'static [&'static str] = &["get", #path];
+
+                        fn query_key(&self) -> ::gpui_tanstack::QueryKey {
+                            #key_expr
+                        }
+
+                        fn fetch(
+                            self,
+                            client: crate::Client,
+                        ) -> ::gpui_tanstack::BoxFuture<'static, Result<Self::Response, ::gpui_tanstack::QueryError>> {
+                            Box::pin(async move {
+                                client
+                                    .#fn_ident(#(#call_args),*)
+                                    .await
+                                    .map(|r| r.into_inner())
+                                    .map_err(|e| crate::api_err_to_query_error(crate::ApiError::from_progenitor(e)))
+                            })
+                        }
+                    }
+                });
+            } else {
+                items.push(quote! {
+                    #struct_def
+
+                    impl ::gpui_tanstack::OpenApiMutation<crate::Client> for #struct_ident {
+                        type Response = #resp_ty;
+                        const NAME: &'static str = #fn_name;
+                        const METHOD: &'static str = #method;
+                        const PATH: &'static str = #path;
+
+                        fn execute(
+                            self,
+                            client: crate::Client,
+                        ) -> ::gpui_tanstack::BoxFuture<'static, Result<Self::Response, ::gpui_tanstack::QueryError>> {
+                            Box::pin(async move {
+                                client
+                                    .#fn_ident(#(#call_args),*)
+                                    .await
+                                    .map(|r| r.into_inner())
+                                    .map_err(|e| crate::api_err_to_query_error(crate::ApiError::from_progenitor(e)))
+                            })
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    let file_tokens = quote! {
+        #(#items)*
+    };
+    let parsed: syn::File = syn::parse2(file_tokens).expect("failed to parse generated ops");
+    prettyplease::unparse(&parsed)
 }

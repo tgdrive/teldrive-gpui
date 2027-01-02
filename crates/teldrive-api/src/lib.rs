@@ -11,6 +11,21 @@ pub mod generated {
     include!(concat!(env!("OUT_DIR"), "/teldrive_openapi_gen.rs"));
 }
 
+#[cfg(feature = "tanstack")]
+pub mod ops {
+    include!(concat!(env!("OUT_DIR"), "/teldrive_openapi_ops.rs"));
+}
+
+#[cfg(feature = "tanstack")]
+pub fn api_err_to_query_error(e: ApiError) -> gpui_tanstack::QueryError {
+    gpui_tanstack::QueryError {
+        status: e.status,
+        message: e.message,
+        retryable: e.retryable,
+        retry_after_seconds: e.retry_after_seconds,
+    }
+}
+
 pub use generated::{Client, Error as ProgenitorError, ResponseValue, types};
 
 use std::collections::BTreeMap;
@@ -672,6 +687,36 @@ impl TeldriveApi {
         }
     }
 
+    #[cfg(feature = "tanstack")]
+    pub fn execute_query_op<T, F>(
+        &self,
+        op: F,
+    ) -> gpui_tanstack::BoxFuture<'static, Result<T, gpui_tanstack::QueryError>>
+    where
+        T: Send + 'static,
+        F: Fn(Client) -> gpui_tanstack::BoxFuture<'static, Result<T, gpui_tanstack::QueryError>>
+            + Send
+            + Sync
+            + 'static,
+    {
+        let api = self.clone();
+        Box::pin(async move {
+            match op(api.client.clone()).await {
+                Ok(v) => Ok(v),
+                Err(err) => {
+                    if err.status == Some(401) && api.has_refresh_cookie() {
+                        api.refresh_cookie_session()
+                            .await
+                            .map_err(api_err_to_query_error)?;
+                        op(api.client.clone()).await
+                    } else {
+                        Err(err)
+                    }
+                }
+            }
+        })
+    }
+
     /// Fetch the authenticated user's Telegram profile photo from `GET /v1/me/photo`,
     /// transparently refreshing the cookie session on `401 Unauthorized`.
     /// Returns `Ok(None)` when no photo is set (404/204/empty).
@@ -1114,6 +1159,25 @@ impl TeldriveApi {
 /// Generate a fresh UUID v4 `Idempotency-Key` header value (matching `newIdempotencyKey()`).
 pub fn new_idempotency_key() -> String {
     uuid::Uuid::new_v4().to_string()
+}
+
+#[cfg(feature = "tanstack")]
+impl gpui_tanstack::OpenApiExecutor for TeldriveApi {
+    type Client = Client;
+
+    fn execute<T, F>(
+        &self,
+        op: F,
+    ) -> gpui_tanstack::BoxFuture<'static, Result<T, gpui_tanstack::QueryError>>
+    where
+        T: Send + 'static,
+        F: Fn(Self::Client) -> gpui_tanstack::BoxFuture<'static, Result<T, gpui_tanstack::QueryError>>
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.execute_query_op(op)
+    }
 }
 
 #[cfg(test)]

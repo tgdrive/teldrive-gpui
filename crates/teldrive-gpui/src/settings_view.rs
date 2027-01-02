@@ -941,7 +941,7 @@ fn render_users(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> AnyElem
                     move |_, _, cx| {
                         entity.update(cx, |this, cx| {
                             this.query_client.update(cx, |qc, cx| {
-                                qc.invalidate_prefix(&["admin-users"], cx);
+                                qc.invalidate_prefix(<teldrive_api::ops::ListAdminUsers as gpui_tanstack::OpenApiQuery<_>>::PREFIX, cx);
                             });
                             this.set_toast("Refreshing workspace users…", cx);
                         });
@@ -1171,7 +1171,7 @@ fn render_channels(
                                         ent.update(cx, |app, cx| match res {
                                             Ok(Ok(count)) => {
                                                 app.query_client.update(cx, |qc, cx| {
-                                                    qc.invalidate_prefix(&["channels"], cx);
+                                                    qc.invalidate_prefix(<teldrive_api::ops::ListChannels as gpui_tanstack::OpenApiQuery<_>>::PREFIX, cx);
                                                 });
                                                 app.set_toast(
                                                     format!("Discovered {count} Telegram channels"),
@@ -1625,7 +1625,7 @@ fn render_api_keys(
                                                 Ok(Ok(secret)) => {
                                                     app.settings_created_key_secret = Some(secret);
                                                     app.query_client.update(cx, |qc, cx| {
-                                                        qc.invalidate_prefix(&["api-keys"], cx);
+                                                        qc.invalidate_prefix(<teldrive_api::ops::ListApiKeys as gpui_tanstack::OpenApiQuery<_>>::PREFIX, cx);
                                                     });
                                                     app.set_toast(
                                                         format!("Created API key \"{name}\""),

@@ -1029,7 +1029,7 @@ pub fn render_task_detail(
                         entity.update(cx, |this, cx| {
                             if !this.demo_mode {
                                 this.query_client.update(cx, |qc, cx| {
-                                    qc.invalidate_prefix(&["get", "/v1/jobs/{jobId}", &jid], cx);
+                                    qc.invalidate_key(&queries::keys::job_detail(&jid), cx);
                                 });
                             }
                             this.set_toast("Refreshed task details", cx);
