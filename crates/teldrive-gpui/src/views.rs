@@ -3294,7 +3294,6 @@ fn render_trash(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> AnyElem
                                                             qc, api, fid, cx,
                                                         );
                                                     });
-                                                    this.set_toast("Restored file from trash", cx);
                                                 });
                                             }
                                         }),

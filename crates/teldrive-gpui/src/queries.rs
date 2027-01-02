@@ -1094,8 +1094,18 @@ pub fn mutate_rename_file(
     new_name: String,
     cx: &mut Context<QueryClient>,
 ) {
-    let Ok(parsed) = FileUpdateRequestName::from_str(&new_name) else {
-        return;
+    let parsed = match FileUpdateRequestName::from_str(&new_name) {
+        Ok(v) => v,
+        Err(err) => {
+            let msg = err.to_string();
+            qc.run_mutation(
+                "update_file",
+                async move { Err::<(), QueryError>(QueryError::new(msg)) },
+                |_, _, _| {},
+                cx,
+            );
+            return;
+        }
     };
     qc.mutate_api(
         &api,
@@ -1430,7 +1440,16 @@ pub fn mutate_create_channel(
     let parsed_name = match name {
         Some(n) if !n.trim().is_empty() => match ChannelCreateRequestName::from_str(n.trim()) {
             Ok(v) => Some(v),
-            Err(_) => return,
+            Err(err) => {
+                let msg = err.to_string();
+                qc.run_mutation(
+                    "create_channel",
+                    async move { Err::<(), QueryError>(QueryError::new(msg)) },
+                    |_, _, _| {},
+                    cx,
+                );
+                return;
+            }
         },
         _ => None,
     };

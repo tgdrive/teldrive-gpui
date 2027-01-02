@@ -445,6 +445,29 @@ impl TeldriveApp {
 
         // Observe QueryClient, Router, and Search input for reactive updates.
         cx.observe(&query_client, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(
+            &query_client,
+            |this, qc, event: &gpui_tanstack::QueryEvent, cx| {
+                if let gpui_tanstack::QueryEvent::MutationChanged(name) = event {
+                    let st = qc.read(cx).mutation_state(name);
+                    if st.is_pending {
+                        return;
+                    }
+                    let (ok_label, err_label) = mutation_toast_labels(name);
+                    if let Some(err) = st.error {
+                        this.toast_show(
+                            ToastOptions::new(format!("{err_label} failed"))
+                                .description(err.message)
+                                .error(),
+                            cx,
+                        );
+                    } else if st.last_success_at.is_some() {
+                        this.toast_show(ToastOptions::new(ok_label).success(), cx);
+                    }
+                }
+            },
+        )
+        .detach();
         cx.observe(&router, |_, _, cx| cx.notify()).detach();
         cx.observe(&settings_users_search, |_, _, cx| cx.notify()).detach();
         cx.observe(&tasks_search_input, |_, _, cx| cx.notify()).detach();
@@ -3016,7 +3039,6 @@ impl Render for TeldriveApp {
                                             });
                                         }
                                         this.active_modal = None;
-                                        this.set_toast(format!("Created folder \"{name}\""), cx);
                                     }
                                 });
                             }
@@ -3072,7 +3094,6 @@ impl Render for TeldriveApp {
                                         this.active_modal = None;
                                         this.selected_ids.clear();
                                         this.selected_files_meta.clear();
-                                        this.set_toast(format!("Renamed to \"{name}\""), cx);
                                     }
                                 });
                             }
@@ -3734,7 +3755,6 @@ impl Render for TeldriveApp {
                                         .iter()
                                         .filter_map(|s| uuid::Uuid::parse_str(s).ok())
                                         .collect();
-                                    let n = ids_vec.len();
                                     if !this.demo_mode && !uuids.is_empty() {
                                         let api = this.api.clone();
                                         this.query_client.update(cx, |qc, cx| {
@@ -3744,7 +3764,6 @@ impl Render for TeldriveApp {
                                     this.active_modal = None;
                                     this.selected_ids.clear();
                                     this.selected_files_meta.clear();
-                                    this.set_toast(format!("Moved {n} item(s) to trash"), cx);
                                 });
                             }
                         }),
@@ -3774,7 +3793,6 @@ impl Render for TeldriveApp {
                         .danger()
                         .on_click({
                             let entity = entity.clone();
-                            let fname = name.clone();
                             move |_, _, cx| {
                                 entity.update(cx, |this, cx| {
                                     if !this.demo_mode {
@@ -3784,7 +3802,6 @@ impl Render for TeldriveApp {
                                         });
                                     }
                                     this.active_modal = None;
-                                    this.set_toast(format!("Permanently deleted \"{fname}\""), cx);
                                 });
                             }
                         }),
@@ -3819,7 +3836,6 @@ impl Render for TeldriveApp {
                                         queries::mutate_clean_trash(qc, api, cx);
                                     });
                                     this.active_modal = None;
-                                    this.set_toast("Trash emptied", cx);
                                 });
                             }
                         }),
@@ -5813,6 +5829,45 @@ impl Render for TeldriveApp {
             .child(toaster_el)
             .when_some(titlebar::render_resize_handles(window), |d, h| d.child(h))
             .into_any_element()
+    }
+}
+
+fn mutation_toast_labels(name: &str) -> (&'static str, &'static str) {
+    match name {
+        "create_folder" => ("Folder created", "Create folder"),
+        "trash_file" | "bulk_trash_files" => ("Moved to trash", "Move to trash"),
+        "restore_file" => ("Restored from trash", "Restore from trash"),
+        "purge_file" => ("Permanently deleted", "Delete permanently"),
+        "clean_trash" => ("Trash emptied", "Empty trash"),
+        "update_file" => ("Renamed successfully", "Rename"),
+        "bookmark_files" => ("Added to bookmarks", "Bookmark"),
+        "remove_file_bookmarks" => ("Removed from bookmarks", "Remove bookmark"),
+        "bulk_move_files" => ("Moved successfully", "Move"),
+        "copy_files" => ("Copied successfully", "Copy"),
+        "revoke_share" => ("Share link revoked", "Revoke share"),
+        "create_file_access_grant" => ("Access granted", "Grant access"),
+        "revoke_file_access_grant" => ("Access revoked", "Revoke access"),
+        "retry_job" => ("Task queued for retry", "Retry task"),
+        "cancel_job" => ("Task cancelled", "Cancel task"),
+        "delete_job" => ("Task deleted", "Delete task"),
+        "purge_jobs" => ("Tasks purged", "Purge tasks"),
+        "pause_job_queue" => ("Queue paused", "Pause queue"),
+        "resume_job_queue" => ("Queue resumed", "Resume queue"),
+        "update_admin_user" => ("User updated", "Update user"),
+        "create_channel" => ("Channel created", "Create channel"),
+        "select_channel" => ("Active channel updated", "Select channel"),
+        "delete_channel" => ("Channel deleted", "Delete channel"),
+        "create_bots" => ("Worker bot(s) added", "Add bots"),
+        "provision_bots" => ("Bots provisioned", "Provision bots"),
+        "delete_bot" => ("Bot removed", "Remove bot"),
+        "revoke_session" => ("Session revoked", "Revoke session"),
+        "revoke_api_key" => ("API key revoked", "Revoke API key"),
+        "run_periodic_job" => ("Periodic job triggered", "Run periodic job"),
+        "pause_periodic_job" => ("Periodic job paused", "Pause periodic job"),
+        "resume_periodic_job" => ("Periodic job resumed", "Resume periodic job"),
+        "delete_periodic_job" => ("Periodic job deleted", "Delete periodic job"),
+        "reset_periodic_jobs" => ("Periodic jobs reset", "Reset periodic jobs"),
+        _ => ("Action completed", "Action"),
     }
 }
 
