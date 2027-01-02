@@ -5,6 +5,11 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish from main (e.g. v0.1.0-alpha.4)'
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -12,6 +17,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_PROFILE_RELEASE_STRIP: symbols
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
   build:
@@ -68,7 +74,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: release-${{ matrix.label }}
+          shared-key: release-${{ matrix.label }}
+          cache-on-failure: true
 
       - name: Install Zig (Linux GLIBC 2.35 pinning)
         if: runner.os == 'Linux'
@@ -87,7 +94,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version="${GITHUB_REF_NAME}"
+          version="${RELEASE_TAG}"
           # Debian and RPM sort `~` before release versions (e.g. 0.1.0~alpha.2 < 0.1.0).
           pkg_version="${version#v}"
           pkg_version="${pkg_version//-/\~}"
@@ -173,7 +180,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version="${GITHUB_REF_NAME}"
+          version="${RELEASE_TAG}"
           bundle_version="${version#v}"
           mkdir -p dist
           IFS=',' read -ra TARGETS <<< "${{ matrix.targets }}"
@@ -217,7 +224,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $version = $env:GITHUB_REF_NAME
+          $version = $env:RELEASE_TAG
           $appVersion = $version.TrimStart('v')
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           foreach ($target in "${{ matrix.targets }}".Split(',')) {
@@ -280,7 +287,7 @@ jobs:
   publish:
     name: Publish GitHub Release
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && startsWith(inputs.tag, 'v'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -297,7 +304,7 @@ jobs:
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
           prerelease_flag=""
@@ -306,6 +313,7 @@ jobs:
           fi
           gh release create "$TAG" dist/* \
             --repo "${{ github.repository }}" \
+            --target "${{ github.sha }}" \
             --title "Teldrive GPUI $TAG" \
             --generate-notes \
             $prerelease_flag
