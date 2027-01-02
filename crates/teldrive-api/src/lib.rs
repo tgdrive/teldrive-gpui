@@ -1141,18 +1141,37 @@ impl TeldriveApi {
         base_url: &str,
         cookies: Arc<PersistentCookieJar>,
     ) -> (Client, reqwest::Client, reqwest::Client) {
+        let mut default_headers = reqwest::header::HeaderMap::new();
+        if let Some(origin) = origin_from_base_url(base_url) {
+            if let Ok(val) = HeaderValue::from_str(&origin) {
+                default_headers.insert(reqwest::header::ORIGIN, val);
+            }
+        }
         let http = reqwest::Client::builder()
             .cookie_provider(cookies.clone())
+            .default_headers(default_headers.clone())
             .timeout(std::time::Duration::from_secs(20))
             .build()
             .expect("failed to build reqwest client");
         let streaming_http = reqwest::Client::builder()
             .cookie_provider(cookies)
+            .default_headers(default_headers)
             .connect_timeout(std::time::Duration::from_secs(30))
             .build()
             .expect("failed to build streaming reqwest client");
         let client = Client::new_with_client(base_url, http.clone());
         (client, http, streaming_http)
+    }
+}
+
+/// Extract `<scheme>://<host>[:<port>]` from a Teldrive server URL for same-origin CSRF checks
+/// (`browserCSRFMiddleware` in Teldrive requires a matching `Origin` header on cookie-auth mutations).
+fn origin_from_base_url(base_url: &str) -> Option<String> {
+    let url = reqwest::Url::parse(base_url).ok()?;
+    let host = url.host_str()?;
+    match url.port() {
+        Some(port) => Some(format!("{}://{}:{}", url.scheme(), host, port)),
+        None => Some(format!("{}://{}", url.scheme(), host)),
     }
 }
 
@@ -1183,6 +1202,18 @@ impl gpui_tanstack::OpenApiExecutor for TeldriveApi {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extracts_origin_from_base_url() {
+        assert_eq!(
+            origin_from_base_url("https://teldrive.bhunter.tech/api"),
+            Some("https://teldrive.bhunter.tech".to_string())
+        );
+        assert_eq!(
+            origin_from_base_url("http://127.0.0.1:8080/api"),
+            Some("http://127.0.0.1:8080".to_string())
+        );
+    }
 
     #[test]
     fn normalizes_base_url_with_api_prefix() {

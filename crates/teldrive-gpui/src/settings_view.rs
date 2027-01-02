@@ -1100,14 +1100,12 @@ fn render_channels(
                                 let ch_name = ch_name.clone();
                                 move |_, _, cx| {
                                     entity.update(cx, |this, cx| {
-                                        let api = this.api.clone();
-                                        this.query_client.update(cx, |qc, cx| {
-                                            queries::mutate_delete_channel(qc, api, ch_id, cx);
-                                        });
-                                        this.set_toast(
-                                            format!("Removing channel \"{ch_name}\"…"),
-                                            cx,
-                                        );
+                                        this.active_modal =
+                                            Some(crate::ActiveModal::ConfirmDeleteChannel {
+                                                channel_id: ch_id,
+                                                name: ch_name.clone(),
+                                            });
+                                        cx.notify();
                                     });
                                 }
                             })
@@ -1343,11 +1341,12 @@ fn render_bots(
                                 let bot_label = bot_label.clone();
                                 move |_, _, cx| {
                                     entity.update(cx, |this, cx| {
-                                        let api = this.api.clone();
-                                        this.query_client.update(cx, |qc, cx| {
-                                            queries::mutate_delete_bot(qc, api, bot_id, cx);
-                                        });
-                                        this.set_toast(format!("Removing bot {bot_label}…"), cx);
+                                        this.active_modal =
+                                            Some(crate::ActiveModal::ConfirmDeleteBot {
+                                                bot_id,
+                                                label: bot_label.clone(),
+                                            });
+                                        cx.notify();
                                     });
                                 }
                             })
@@ -1479,11 +1478,12 @@ fn render_sessions(app: &mut TeldriveApp, cx: &mut Context<TeldriveApp>) -> AnyE
                             let entity = entity.clone();
                             move |_, _, cx| {
                                 entity.update(cx, |this, cx| {
-                                    let api = this.api.clone();
-                                    this.query_client.update(cx, |qc, cx| {
-                                        queries::mutate_revoke_session(qc, api, sid, cx);
-                                    });
-                                    this.set_toast("Revoking session…", cx);
+                                    this.active_modal =
+                                        Some(crate::ActiveModal::ConfirmRevokeSession {
+                                            session_id: sid,
+                                            label: format!("Session #{}", idx + 1),
+                                        });
+                                    cx.notify();
                                 });
                             }
                         })
@@ -1766,11 +1766,12 @@ fn render_api_keys(
                             let entity = entity.clone();
                             move |_, _, cx| {
                                 entity.update(cx, |this, cx| {
-                                    let api = this.api.clone();
-                                    this.query_client.update(cx, |qc, cx| {
-                                        queries::mutate_revoke_api_key(qc, api, key_id, cx);
-                                    });
-                                    this.set_toast(format!("Revoking API key \"{kname}\"…"), cx);
+                                    this.active_modal =
+                                        Some(crate::ActiveModal::ConfirmRevokeApiKey {
+                                            api_key_id: key_id,
+                                            name: kname.clone(),
+                                        });
+                                    cx.notify();
                                 });
                             }
                         })
@@ -2821,19 +2822,12 @@ fn render_periodic_jobs(
                                                 let job_id = job_id.clone();
                                                 move |_, _, cx| {
                                                     entity.update(cx, |this, cx| {
-                                                        let api = this.api.clone();
-                                                        this.query_client.update(cx, |qc, cx| {
-                                                            queries::mutate_delete_periodic_job(
-                                                                qc,
-                                                                api,
-                                                                job_id.clone(),
-                                                                cx,
-                                                            );
-                                                        });
-                                                        this.set_toast(
-                                                            format!("Deleting periodic job {job_id}…"),
-                                                            cx,
+                                                        this.active_modal = Some(
+                                                            crate::ActiveModal::ConfirmDeletePeriodicJob {
+                                                                job_id: job_id.clone(),
+                                                            },
                                                         );
+                                                        cx.notify();
                                                     });
                                                 }
                                             },
@@ -2872,11 +2866,9 @@ fn render_periodic_jobs(
                         let entity = entity.clone();
                         move |_, _, cx| {
                             entity.update(cx, |this, cx| {
-                                let api = this.api.clone();
-                                this.query_client.update(cx, |qc, cx| {
-                                    queries::mutate_reset_periodic_jobs(qc, api, cx);
-                                });
-                                this.set_toast("Resetting periodic jobs to defaults…", cx);
+                                this.active_modal =
+                                    Some(crate::ActiveModal::ConfirmResetPeriodicJobs);
+                                cx.notify();
                             });
                         }
                     })

@@ -119,6 +119,13 @@ pub enum ActiveModal {
     ConfirmTrash { ids: Vec<String> },
     ConfirmPurge { id: Uuid, name: String },
     ConfirmEmptyTrash,
+    ConfirmPurgeTasks { status: teldrive_api::types::JobState, count: i64 },
+    ConfirmDeleteChannel { channel_id: i64, name: String },
+    ConfirmDeleteBot { bot_id: i64, label: String },
+    ConfirmRevokeSession { session_id: Uuid, label: String },
+    ConfirmRevokeApiKey { api_key_id: Uuid, name: String },
+    ConfirmDeletePeriodicJob { job_id: String },
+    ConfirmResetPeriodicJobs,
     FolderPicker {
         ids: Vec<String>,
         mode: ClipboardMode,
@@ -3834,6 +3841,266 @@ impl Render for TeldriveApp {
                                     let api = this.api.clone();
                                     this.query_client.update(cx, |qc, cx| {
                                         queries::mutate_clean_trash(qc, api, cx);
+                                    });
+                                    this.active_modal = None;
+                                });
+                            }
+                        }),
+                )
+                .into_any_element(),
+
+            ActiveModal::ConfirmPurgeTasks { status, count } => {
+                let status_label = format!("{status:?}").to_lowercase();
+                Modal::new(format!("Clean {status_label} tasks?"))
+                    .description(format!(
+                        "Remove {count} {status_label} task(s)? This action cannot be undone."
+                    ))
+                    .on_close({
+                        let entity = entity.clone();
+                        move |_, _, cx| entity.update(cx, |this, cx| this.close_modal(cx))
+                    })
+                    .footer_child(
+                        Button::new("modal-cancel")
+                            .label("Cancel")
+                            .ghost()
+                            .on_click({
+                                let entity = entity.clone();
+                                move |_, _, cx| entity.update(cx, |this, cx| this.close_modal(cx))
+                            }),
+                    )
+                    .footer_child(
+                        Button::new("modal-confirm-purge-tasks")
+                            .label("Clean")
+                            .danger()
+                            .on_click({
+                                let entity = entity.clone();
+                                move |_, _, cx| {
+                                    entity.update(cx, |this, cx| {
+                                        tasks_view::purge_tasks_by_status(this, status, cx);
+                                        this.active_modal = None;
+                                    });
+                                }
+                            }),
+                    )
+                    .into_any_element()
+            }
+
+            ActiveModal::ConfirmDeleteChannel { channel_id, name } => Modal::new("Delete channel?")
+                .description(format!(
+                    "Remove channel \"{name}\" from Teldrive? Files stored in this channel will no longer be accessible."
+                ))
+                .on_close({
+                    let entity = entity.clone();
+                    move |_, _, cx| entity.update(cx, |this, cx| this.close_modal(cx))
+                })
+                .footer_child(
+                    Button::new("modal-cancel")
+                        .label("Cancel")
+                        .ghost()
+                        .on_click({
+                            let entity = entity.clone();
+                            move |_, _, cx| entity.update(cx, |this, cx| this.close_modal(cx))
+                        }),
+                )
+                .footer_child(
+                    Button::new("modal-confirm-del-channel")
+                        .label("Delete")
+                        .danger()
+                        .on_click({
+                            let entity = entity.clone();
+                            move |_, _, cx| {
+                                entity.update(cx, |this, cx| {
+                                    let api = this.api.clone();
+                                    this.query_client.update(cx, |qc, cx| {
+                                        queries::mutate_delete_channel(qc, api, channel_id, cx);
+                                    });
+                                    this.active_modal = None;
+                                });
+                            }
+                        }),
+                )
+                .into_any_element(),
+
+            ActiveModal::ConfirmDeleteBot { bot_id, label } => Modal::new("Remove bot?")
+                .description(format!(
+                    "Remove worker bot {label}? Active transfers using this bot may be interrupted."
+                ))
+                .on_close({
+                    let entity = entity.clone();
+                    move |_, _, cx| entity.update(cx, |this, cx| this.close_modal(cx))
+                })
+                .footer_child(
+                    Button::new("modal-cancel")
+                        .label("Cancel")
+                        .ghost()
+                        .on_click({
+                            let entity = entity.clone();
+                            move |_, _, cx| entity.update(cx, |this, cx| this.close_modal(cx))
+                        }),
+                )
+                .footer_child(
+                    Button::new("modal-confirm-del-bot")
+                        .label("Remove")
+                        .danger()
+                        .on_click({
+                            let entity = entity.clone();
+                            move |_, _, cx| {
+                                entity.update(cx, |this, cx| {
+                                    let api = this.api.clone();
+                                    this.query_client.update(cx, |qc, cx| {
+                                        queries::mutate_delete_bot(qc, api, bot_id, cx);
+                                    });
+                                    this.active_modal = None;
+                                });
+                            }
+                        }),
+                )
+                .into_any_element(),
+
+            ActiveModal::ConfirmRevokeSession { session_id, label } => {
+                Modal::new("Revoke session?")
+                    .description(format!(
+                        "Sign out \"{label}\"? That device will need to log in again."
+                    ))
+                    .on_close({
+                        let entity = entity.clone();
+                        move |_, _, cx| entity.update(cx, |this, cx| this.close_modal(cx))
+                    })
+                    .footer_child(
+                        Button::new("modal-cancel")
+                            .label("Cancel")
+                            .ghost()
+                            .on_click({
+                                let entity = entity.clone();
+                                move |_, _, cx| entity.update(cx, |this, cx| this.close_modal(cx))
+                            }),
+                    )
+                    .footer_child(
+                        Button::new("modal-confirm-revoke-session")
+                            .label("Revoke")
+                            .danger()
+                            .on_click({
+                                let entity = entity.clone();
+                                move |_, _, cx| {
+                                    entity.update(cx, |this, cx| {
+                                        let api = this.api.clone();
+                                        this.query_client.update(cx, |qc, cx| {
+                                            queries::mutate_revoke_session(qc, api, session_id, cx);
+                                        });
+                                        this.active_modal = None;
+                                    });
+                                }
+                            }),
+                    )
+                    .into_any_element()
+            }
+
+            ActiveModal::ConfirmRevokeApiKey { api_key_id, name } => Modal::new("Revoke API key?")
+                .description(format!(
+                    "Revoke \"{name}\"? Any clients using this key will lose access immediately."
+                ))
+                .on_close({
+                    let entity = entity.clone();
+                    move |_, _, cx| entity.update(cx, |this, cx| this.close_modal(cx))
+                })
+                .footer_child(
+                    Button::new("modal-cancel")
+                        .label("Cancel")
+                        .ghost()
+                        .on_click({
+                            let entity = entity.clone();
+                            move |_, _, cx| entity.update(cx, |this, cx| this.close_modal(cx))
+                        }),
+                )
+                .footer_child(
+                    Button::new("modal-confirm-revoke-apikey")
+                        .label("Revoke")
+                        .danger()
+                        .on_click({
+                            let entity = entity.clone();
+                            move |_, _, cx| {
+                                entity.update(cx, |this, cx| {
+                                    let api = this.api.clone();
+                                    this.query_client.update(cx, |qc, cx| {
+                                        queries::mutate_revoke_api_key(qc, api, api_key_id, cx);
+                                    });
+                                    this.active_modal = None;
+                                });
+                            }
+                        }),
+                )
+                .into_any_element(),
+
+            ActiveModal::ConfirmDeletePeriodicJob { job_id } => Modal::new("Delete periodic job?")
+                .description(format!(
+                    "Delete scheduled job \"{job_id}\"? It will no longer run automatically."
+                ))
+                .on_close({
+                    let entity = entity.clone();
+                    move |_, _, cx| entity.update(cx, |this, cx| this.close_modal(cx))
+                })
+                .footer_child(
+                    Button::new("modal-cancel")
+                        .label("Cancel")
+                        .ghost()
+                        .on_click({
+                            let entity = entity.clone();
+                            move |_, _, cx| entity.update(cx, |this, cx| this.close_modal(cx))
+                        }),
+                )
+                .footer_child(
+                    Button::new("modal-confirm-del-pj")
+                        .label("Delete")
+                        .danger()
+                        .on_click({
+                            let entity = entity.clone();
+                            let jid = job_id.clone();
+                            move |_, _, cx| {
+                                entity.update(cx, |this, cx| {
+                                    let api = this.api.clone();
+                                    this.query_client.update(cx, |qc, cx| {
+                                        queries::mutate_delete_periodic_job(
+                                            qc,
+                                            api,
+                                            jid.clone(),
+                                            cx,
+                                        );
+                                    });
+                                    this.active_modal = None;
+                                });
+                            }
+                        }),
+                )
+                .into_any_element(),
+
+            ActiveModal::ConfirmResetPeriodicJobs => Modal::new("Reset periodic jobs?")
+                .description(
+                    "Restore all built-in periodic jobs to their default schedules? Custom edits will be overwritten.",
+                )
+                .on_close({
+                    let entity = entity.clone();
+                    move |_, _, cx| entity.update(cx, |this, cx| this.close_modal(cx))
+                })
+                .footer_child(
+                    Button::new("modal-cancel")
+                        .label("Cancel")
+                        .ghost()
+                        .on_click({
+                            let entity = entity.clone();
+                            move |_, _, cx| entity.update(cx, |this, cx| this.close_modal(cx))
+                        }),
+                )
+                .footer_child(
+                    Button::new("modal-confirm-reset-pj")
+                        .label("Reset defaults")
+                        .danger()
+                        .on_click({
+                            let entity = entity.clone();
+                            move |_, _, cx| {
+                                entity.update(cx, |this, cx| {
+                                    let api = this.api.clone();
+                                    this.query_client.update(cx, |qc, cx| {
+                                        queries::mutate_reset_periodic_jobs(qc, api, cx);
                                     });
                                     this.active_modal = None;
                                 });

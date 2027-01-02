@@ -543,7 +543,11 @@ pub fn render_tasks(
                     let entity = entity.clone();
                     move |_, _, cx| {
                         entity.update(cx, |this, cx| {
-                            purge_tasks_by_status(this, current_status, cx);
+                            this.active_modal = Some(crate::ActiveModal::ConfirmPurgeTasks {
+                                status: current_status,
+                                count: current_count,
+                            });
+                            cx.notify();
                         });
                     }
                 }),
@@ -1850,7 +1854,7 @@ fn delete_task(
     }
 }
 
-fn purge_tasks_by_status(
+pub(crate) fn purge_tasks_by_status(
     app: &mut TeldriveApp,
     status: JobState,
     cx: &mut Context<TeldriveApp>,
