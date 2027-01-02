@@ -215,12 +215,22 @@ mod platform {
 #[cfg(target_os = "windows")]
 mod platform {
     use std::ffi::c_void;
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     type Hwnd = isize;
     type Hinstance = isize;
     type Hmenu = isize;
     type Bool = i32;
+
+    type SubclassProc = unsafe extern "system" fn(
+        hwnd: Hwnd,
+        msg: u32,
+        wparam: usize,
+        lparam: isize,
+        id_subclass: usize,
+        ref_data: usize,
+    ) -> isize;
 
     #[repr(C)]
     #[derive(Clone, Copy, Debug, Default)]
@@ -238,6 +248,16 @@ mod platform {
 
     const SWP_NOACTIVATE: u32 = 0x0010;
     const SWP_SHOWWINDOW: u32 = 0x0040;
+    const SW_HIDE: i32 = 0;
+
+    const WM_MOVE: u32 = 0x0003;
+    const WM_SIZE: u32 = 0x0005;
+    const WM_ACTIVATE: u32 = 0x0006;
+    const WM_SHOWWINDOW: u32 = 0x0018;
+    const WM_WINDOWPOSCHANGED: u32 = 0x0047;
+    const WM_NCDESTROY: u32 = 0x0082;
+
+    const SUBCLASS_ID: usize = 0x5444_4D50; // "TDMP"
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -271,11 +291,98 @@ mod platform {
             flags: u32,
         ) -> Bool;
         fn ClientToScreen(hwnd: Hwnd, point: *mut Point) -> Bool;
+        fn ShowWindow(hwnd: Hwnd, cmd_show: i32) -> Bool;
+        fn IsIconic(hwnd: Hwnd) -> Bool;
+        fn IsWindowVisible(hwnd: Hwnd) -> Bool;
+    }
+
+    #[link(name = "comctl32")]
+    unsafe extern "system" {
+        fn SetWindowSubclass(
+            hwnd: Hwnd,
+            pfn_subclass: SubclassProc,
+            id_subclass: usize,
+            ref_data: usize,
+        ) -> Bool;
+        fn RemoveWindowSubclass(
+            hwnd: Hwnd,
+            pfn_subclass: SubclassProc,
+            id_subclass: usize,
+        ) -> Bool;
+        fn DefSubclassProc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> isize;
+    }
+
+    struct Win32SyncState {
+        gpui_hwnd: Hwnd,
+        video_hwnd: Hwnd,
+        rect: Mutex<Option<(i32, i32, i32, i32, f32)>>,
+    }
+
+    fn sync_video_window(state: &Win32SyncState) {
+        let rect = state.rect.lock().ok().and_then(|g| *g);
+        let Some((x, y, width, height, scale)) = rect else {
+            return;
+        };
+        if width <= 0 || height <= 0 {
+            return;
+        }
+        unsafe {
+            if IsIconic(state.gpui_hwnd) != 0 || IsWindowVisible(state.gpui_hwnd) == 0 {
+                ShowWindow(state.video_hwnd, SW_HIDE);
+                return;
+            }
+            let s = if scale > 0.0 { scale } else { 1.0 };
+            let mut pt = Point {
+                x: (x as f32 * s).round() as i32,
+                y: (y as f32 * s).round() as i32,
+            };
+            let px_w = (width as f32 * s).round().max(1.0) as i32;
+            let px_h = (height as f32 * s).round().max(1.0) as i32;
+            if ClientToScreen(state.gpui_hwnd, &mut pt) != 0 {
+                SetWindowPos(
+                    state.video_hwnd,
+                    state.gpui_hwnd,
+                    pt.x,
+                    pt.y,
+                    px_w,
+                    px_h,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+            }
+        }
+    }
+
+    unsafe extern "system" fn gpui_subclass_proc(
+        hwnd: Hwnd,
+        msg: u32,
+        wparam: usize,
+        lparam: isize,
+        id_subclass: usize,
+        ref_data: usize,
+    ) -> isize {
+        if msg == WM_NCDESTROY {
+            unsafe {
+                RemoveWindowSubclass(hwnd, gpui_subclass_proc, id_subclass);
+                return DefSubclassProc(hwnd, msg, wparam, lparam);
+            }
+        }
+        let res = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+        if matches!(
+            msg,
+            WM_WINDOWPOSCHANGED | WM_MOVE | WM_SIZE | WM_SHOWWINDOW | WM_ACTIVATE
+        ) && ref_data != 0
+        {
+            let state = unsafe { &*(ref_data as *const Win32SyncState) };
+            sync_video_window(state);
+        }
+        res
     }
 
     pub struct NativeMpvSurface {
         gpui_hwnd: Hwnd,
         video_hwnd: Hwnd,
+        sync_state: *mut Win32SyncState,
+        subclassed: bool,
         ready: AtomicBool,
     }
 
@@ -287,7 +394,15 @@ mod platform {
                 return Err("Win32 HWND handle is null".to_string());
             }
             // UTF-16 "STATIC\0" built-in Win32 class requires no custom WndProc registration.
-            let class_name: [u16; 7] = [b'S' as u16, b'T' as u16, b'A' as u16, b'T' as u16, b'I' as u16, b'C' as u16, 0];
+            let class_name: [u16; 7] = [
+                b'S' as u16,
+                b'T' as u16,
+                b'A' as u16,
+                b'T' as u16,
+                b'I' as u16,
+                b'C' as u16,
+                0,
+            ];
             let title: [u16; 1] = [0];
             unsafe {
                 let hinst = GetModuleHandleW(std::ptr::null());
@@ -310,9 +425,22 @@ mod platform {
                 if video_hwnd == 0 {
                     return Err("CreateWindowExW failed to create mpv host window".to_string());
                 }
+                let sync_state = Box::into_raw(Box::new(Win32SyncState {
+                    gpui_hwnd,
+                    video_hwnd,
+                    rect: Mutex::new(None),
+                }));
+                let subclassed = SetWindowSubclass(
+                    gpui_hwnd,
+                    gpui_subclass_proc,
+                    SUBCLASS_ID,
+                    sync_state as usize,
+                ) != 0;
                 Ok(Self {
                     gpui_hwnd,
                     video_hwnd,
+                    sync_state,
+                    subclassed,
                     ready: AtomicBool::new(true),
                 })
             }
@@ -327,29 +455,14 @@ mod platform {
         }
 
         pub fn set_rect(&self, x: i32, y: i32, width: i32, height: i32, scale: f32) {
-            if width <= 0 || height <= 0 {
+            if width <= 0 || height <= 0 || self.sync_state.is_null() {
                 return;
             }
-            let s = if scale > 0.0 { scale } else { 1.0 };
-            let mut pt = Point {
-                x: (x as f32 * s).round() as i32,
-                y: (y as f32 * s).round() as i32,
-            };
-            let px_w = (width as f32 * s).round().max(1.0) as i32;
-            let px_h = (height as f32 * s).round().max(1.0) as i32;
-            unsafe {
-                if ClientToScreen(self.gpui_hwnd, &mut pt) != 0 {
-                    SetWindowPos(
-                        self.video_hwnd,
-                        self.gpui_hwnd,
-                        pt.x,
-                        pt.y,
-                        px_w,
-                        px_h,
-                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                    );
-                }
+            let state = unsafe { &*self.sync_state };
+            if let Ok(mut guard) = state.rect.lock() {
+                *guard = Some((x, y, width, height, scale));
             }
+            sync_video_window(state);
         }
     }
 
@@ -357,9 +470,17 @@ mod platform {
         fn drop(&mut self) {
             self.ready.store(false, Ordering::Release);
             unsafe {
+                if self.subclassed && self.gpui_hwnd != 0 {
+                    RemoveWindowSubclass(self.gpui_hwnd, gpui_subclass_proc, SUBCLASS_ID);
+                    self.subclassed = false;
+                }
                 if self.video_hwnd != 0 {
                     DestroyWindow(self.video_hwnd);
                     self.video_hwnd = 0;
+                }
+                if !self.sync_state.is_null() {
+                    let _ = Box::from_raw(self.sync_state);
+                    self.sync_state = std::ptr::null_mut();
                 }
             }
         }
