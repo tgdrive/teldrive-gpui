@@ -943,7 +943,8 @@ impl TeldriveApp {
         self.login_error = None;
         self.reset_login_flow(cx);
         self.query_client.update(cx, |qc, cx| qc.clear(cx));
-        self.navigate(TeldriveRoute::Login, true, cx);
+        self.router
+            .update(cx, |r, cx| r.reset(TeldriveRoute::Login, cx));
         self.set_toast("Signed out", cx);
         cx.spawn(async move |_, _| {
             let _ = gpui_tanstack::tokio_runtime()
