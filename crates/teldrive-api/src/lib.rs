@@ -1142,6 +1142,10 @@ impl TeldriveApi {
         cookies: Arc<PersistentCookieJar>,
     ) -> (Client, reqwest::Client, reqwest::Client) {
         let mut default_headers = reqwest::header::HeaderMap::new();
+        default_headers.insert(
+            reqwest::header::HeaderName::from_static("sec-fetch-site"),
+            HeaderValue::from_static("same-origin"),
+        );
         if let Some(origin) = origin_from_base_url(base_url) {
             if let Ok(val) = HeaderValue::from_str(&origin) {
                 default_headers.insert(reqwest::header::ORIGIN, val);
