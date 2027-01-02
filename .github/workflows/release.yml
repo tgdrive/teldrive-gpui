@@ -5,11 +5,6 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
-    inputs:
-      tag:
-        description: 'Release tag to publish from main (e.g. v0.1.0-alpha.4)'
-        required: true
-        type: string
 
 permissions:
   contents: read
@@ -17,7 +12,6 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_PROFILE_RELEASE_STRIP: symbols
-  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
   build:
@@ -94,7 +88,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version="${RELEASE_TAG}"
+          version="${GITHUB_REF_NAME}"
           # Debian and RPM sort `~` before release versions (e.g. 0.1.0~alpha.2 < 0.1.0).
           pkg_version="${version#v}"
           pkg_version="${pkg_version//-/\~}"
@@ -180,7 +174,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version="${RELEASE_TAG}"
+          version="${GITHUB_REF_NAME}"
           bundle_version="${version#v}"
           mkdir -p dist
           IFS=',' read -ra TARGETS <<< "${{ matrix.targets }}"
@@ -224,7 +218,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $version = $env:RELEASE_TAG
+          $version = $env:GITHUB_REF_NAME
           $appVersion = $version.TrimStart('v')
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           foreach ($target in "${{ matrix.targets }}".Split(',')) {
@@ -287,7 +281,7 @@ jobs:
   publish:
     name: Publish GitHub Release
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && startsWith(inputs.tag, 'v'))
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -304,7 +298,7 @@ jobs:
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ inputs.tag || github.ref_name }}
+          TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           prerelease_flag=""
@@ -313,7 +307,6 @@ jobs:
           fi
           gh release create "$TAG" dist/* \
             --repo "${{ github.repository }}" \
-            --target "${{ github.sha }}" \
             --title "Teldrive GPUI $TAG" \
             --generate-notes \
             $prerelease_flag
