@@ -10,6 +10,7 @@ gpui.workspace = true
 gpui-base.workspace = true
 gpui-kit.workspace = true
 heroui-components.workspace = true
+heroui-icons.workspace = true
 heroui-tokens.workspace = true
 gpui-tanstack.workspace = true
 teldrive-api.workspace = true

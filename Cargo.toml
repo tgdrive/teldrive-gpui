@@ -16,6 +16,7 @@ gpui-base = { version = "1.2.0", default-features = false, features = ["gpui-pre
 gpui-kit = { version = "1.2.0", default-features = false, features = ["gpui-pre", "x11"] }
 heroui-tokens = { git = "https://github.com/divyam234/heroui-gpui", branch = "main" }
 heroui-components = { git = "https://github.com/divyam234/heroui-gpui", branch = "main" }
+heroui-icons = { git = "https://github.com/divyam234/heroui-gpui", branch = "main" }
 gpui-tanstack = { git = "https://github.com/divyam234/heroui-gpui", branch = "main" }
 teldrive-api = { path = "crates/teldrive-api" }
 serde = { version = "1", features = ["derive"] }
