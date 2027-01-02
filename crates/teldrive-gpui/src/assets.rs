@@ -68,6 +68,7 @@ pub mod icons {
     pub const LAYERS: &str = iconify!("gravity-ui:layers");
     pub const LAYOUT_CELLS: &str = iconify!("gravity-ui:layout-cells");
     pub const LAYOUT_HEADER_CELLS: &str = iconify!("gravity-ui:layout-header-cells");
+    pub const LAYOUT_SIDE_CONTENT_LEFT: &str = iconify!("gravity-ui:layout-side-content-left");
     pub const LAYOUT_SPLIT_COLUMNS: &str = iconify!("gravity-ui:layout-split-columns");
     pub const LINK: &str = iconify!("gravity-ui:link");
     pub const LIST_UL: &str = iconify!("gravity-ui:list-ul");

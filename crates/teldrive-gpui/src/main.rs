@@ -61,6 +61,9 @@ actions!(
     [
         FocusSearch,
         NavigateUp,
+        NavigateBack,
+        NavigateForward,
+        RefreshRoute,
         DismissOverlay,
         Quit,
         Hide,
@@ -1667,6 +1670,71 @@ impl TeldriveApp {
             }
         }
     }
+
+    pub fn on_navigate_back(&mut self, _: &NavigateBack, _: &mut Window, cx: &mut Context<Self>) {
+        self.router.update(cx, |r, cx| {
+            r.back(cx);
+        });
+    }
+
+    pub fn on_navigate_forward(
+        &mut self,
+        _: &NavigateForward,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.router.update(cx, |r, cx| {
+            r.forward(cx);
+        });
+    }
+
+    pub fn refresh_current_route(&mut self, cx: &mut Context<Self>) {
+        if self.demo_mode {
+            cx.notify();
+            return;
+        }
+        let route = self.router.read(cx).current().clone();
+        self.query_client.update(cx, |qc, cx| match route {
+            TeldriveRoute::Files(_) | TeldriveRoute::Search(_) | TeldriveRoute::Trash => {
+                qc.invalidate_prefix(&["files"], cx);
+            }
+            TeldriveRoute::Shared(_) => {
+                qc.invalidate_api::<_, teldrive_api::ops::ListShared>(cx);
+                qc.invalidate_prefix(&["shared-folder"], cx);
+            }
+            TeldriveRoute::SharedWithMe(_) => {
+                qc.invalidate_api::<_, teldrive_api::ops::ListSharedWithMe>(cx);
+                qc.invalidate_prefix(&["shared-folder"], cx);
+            }
+            TeldriveRoute::Storage => {
+                qc.invalidate_api::<_, teldrive_api::ops::GetStorageStats>(cx);
+            }
+            TeldriveRoute::Tasks(_) | TeldriveRoute::TaskDetail { .. } => {
+                qc.invalidate_api::<_, teldrive_api::ops::ListJobs>(cx);
+                qc.invalidate_api::<_, teldrive_api::ops::GetJobStatistics>(cx);
+                qc.invalidate_api::<_, teldrive_api::ops::ListJobQueues>(cx);
+                qc.invalidate_api::<_, teldrive_api::ops::GetJob>(cx);
+            }
+            TeldriveRoute::Settings(tab) => match tab {
+                SettingsTab::Channels => qc.invalidate_api::<_, teldrive_api::ops::ListChannels>(cx),
+                SettingsTab::Bots => qc.invalidate_api::<_, teldrive_api::ops::ListBots>(cx),
+                SettingsTab::Sessions => qc.invalidate_api::<_, teldrive_api::ops::ListSessions>(cx),
+                SettingsTab::ApiKeys => qc.invalidate_api::<_, teldrive_api::ops::ListApiKeys>(cx),
+                SettingsTab::PeriodicJobs => {
+                    qc.invalidate_api::<_, teldrive_api::ops::ListPeriodicJobs>(cx);
+                    qc.invalidate_api::<_, teldrive_api::ops::GetPeriodicJobCatalog>(cx);
+                }
+                SettingsTab::Users => qc.invalidate_api::<_, teldrive_api::ops::ListAdminUsers>(cx),
+                _ => qc.invalidate_api::<_, teldrive_api::ops::GetCurrentUser>(cx),
+            },
+            TeldriveRoute::Login => {}
+        });
+        cx.notify();
+    }
+
+    pub fn on_refresh_route(&mut self, _: &RefreshRoute, _: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_current_route(cx);
+    }
 }
 
 pub fn parent_path(path: &str) -> String {
@@ -2258,6 +2326,10 @@ impl Render for TeldriveApp {
         };
 
         // TopBar: exact h-16 (64px) responsive header from `__root.tsx`
+        let can_back = self.router.read(cx).can_back();
+        let can_forward = self.router.read(cx).can_forward();
+        let nav_disabled_color = gpui::Hsla { a: 0.35, ..c.muted };
+
         let topbar = div()
             .h(px(64.0))
             .flex_shrink_0()
@@ -2268,7 +2340,7 @@ impl Render for TeldriveApp {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(12.0))
+            .gap(px(8.0))
             .child(
                 div()
                     .id("btn-collapse-sidebar")
@@ -2296,14 +2368,92 @@ impl Render for TeldriveApp {
                     .child(icon_svg(
                         if !is_desktop {
                             icons::BARS
-                        } else if self.sidebar_collapsed {
-                            icons::CHEVRON_RIGHT
                         } else {
-                            icons::CHEVRON_LEFT
+                            icons::LAYOUT_SIDE_CONTENT_LEFT
                         },
                         16.0,
                         c.muted,
                     )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(2.0))
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .id("btn-nav-back")
+                            .size(px(32.0))
+                            .rounded(px(10.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(can_back, |d| {
+                                let entity = entity.clone();
+                                d.cursor_pointer()
+                                    .hover(move |s| s.bg(default_hover_bg))
+                                    .on_click(move |_, _, cx| {
+                                        entity.update(cx, |this, cx| {
+                                            this.router.update(cx, |r, cx| {
+                                                r.back(cx);
+                                            });
+                                        });
+                                    })
+                            })
+                            .child(icon_svg(
+                                icons::CHEVRON_LEFT,
+                                15.0,
+                                if can_back { c.foreground } else { nav_disabled_color },
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id("btn-nav-forward")
+                            .size(px(32.0))
+                            .rounded(px(10.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(can_forward, |d| {
+                                let entity = entity.clone();
+                                d.cursor_pointer()
+                                    .hover(move |s| s.bg(default_hover_bg))
+                                    .on_click(move |_, _, cx| {
+                                        entity.update(cx, |this, cx| {
+                                            this.router.update(cx, |r, cx| {
+                                                r.forward(cx);
+                                            });
+                                        });
+                                    })
+                            })
+                            .child(icon_svg(
+                                icons::CHEVRON_RIGHT,
+                                15.0,
+                                if can_forward { c.foreground } else { nav_disabled_color },
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id("btn-nav-refresh")
+                            .size(px(32.0))
+                            .rounded(px(10.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(default_hover_bg))
+                            .on_click({
+                                let entity = entity.clone();
+                                move |_, _, cx| {
+                                    entity.update(cx, |this, cx| {
+                                        this.refresh_current_route(cx);
+                                    });
+                                }
+                            })
+                            .child(icon_svg(icons::ARROWS_ROTATE_RIGHT, 15.0, c.muted)),
+                    ),
             )
             .when(is_md, |bar| {
                 bar.child(
@@ -5499,6 +5649,9 @@ impl Render for TeldriveApp {
             .flex_col()
             .on_action(cx.listener(Self::on_focus_search))
             .on_action(cx.listener(Self::on_navigate_up))
+            .on_action(cx.listener(Self::on_navigate_back))
+            .on_action(cx.listener(Self::on_navigate_forward))
+            .on_action(cx.listener(Self::on_refresh_route))
             .on_action(cx.listener(|this, _: &DismissOverlay, window, cx| {
                 if this.preview.is_none() && this.active_modal.is_none() {
                     this.dismiss_top_overlay(window, cx);
@@ -5881,10 +6034,20 @@ fn main() {
                 None,
             ),
             KeyBinding::new("alt-up", NavigateUp, None),
+            KeyBinding::new("alt-left", NavigateBack, None),
+            KeyBinding::new("alt-right", NavigateForward, None),
+            KeyBinding::new(
+                if cfg!(target_os = "macos") { "cmd-r" } else { "ctrl-r" },
+                RefreshRoute,
+                None,
+            ),
+            KeyBinding::new("f5", RefreshRoute, None),
             KeyBinding::new("escape", DismissOverlay, None),
         ];
         if cfg!(target_os = "macos") {
             bindings.extend([
+                KeyBinding::new("cmd-[", NavigateBack, None),
+                KeyBinding::new("cmd-]", NavigateForward, None),
                 KeyBinding::new("cmd-h", Hide, None),
                 KeyBinding::new("cmd-alt-h", HideOthers, None),
                 KeyBinding::new("cmd-w", CloseWindow, None),
